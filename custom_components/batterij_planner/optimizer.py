@@ -16,6 +16,13 @@ Gebruiksmodi:
                          ontlaadt nooit naar het net en laadt uit het net hooguit zoveel
                          als het huis tot het eind van de horizon nodig heeft (zelflerend
                          verbruik × marge, min de zonne-energie die vrijwel zeker komt).
+
+Reserve bij ontladen naar het net (sinds 5.5.0, modus optimaal):
+  de accu ontlaadt alleen naar het net zolang er genoeg overblijft voor het eigen
+  verbruik (× marge) tot het eerste kwartier waarin inkopen goedkoper is dan wat het
+  terugleveren nu oplevert (min ``arbitrage_marge``). Zo wordt de accu niet op de piek
+  leeggeleverd om daarna op dure avond- en ochtenduren in te kopen als het verbruik
+  (bijvoorbeeld van de warmtepomp bij kou) hoger uitvalt dan verwacht.
 """
 from __future__ import annotations
 
@@ -59,6 +66,8 @@ class Instellingen:
     verbruik_marge: float = 1.1  # zelflerend: verbruik × marge voor de benodigde energie
     pv_zeker_factor: float = 0.8  # deel van de PV-verwachting dat vrijwel zeker komt
     reserve_na_horizon_kwh: float = 0.0  # verwacht verbruik direct na het eind van de horizon
+    reserve_bij_ontladen: bool = True  # alleen naar het net ontladen met reserve voor dure uren
+    arbitrage_marge: float = 0.02  # €/kWh: inkopen moet zoveel goedkoper zijn dan terugleveren nu
 
 
 @dataclass
@@ -71,7 +80,8 @@ class Slot:
     markt: float
     terug: float = 0.0
     pv: float = 0.0  # kWh in dit (deel)kwartier
-    verbruik: float = 0.0  # kWh in dit (deel)kwartier
+    verbruik: float = 0.0  # kWh in dit (deel)kwartier (inclusief warmtepomp)
+    wp: float = 0.0  # kWh warmtepomp in dit (deel)kwartier (al inbegrepen in verbruik)
     frac: float = 1.0  # deel van het kwartier dat nog resteert
 
 
@@ -148,6 +158,52 @@ def zet_verbruik(
             except (TypeError, ValueError):
                 w = fallback_w
         s.verbruik = max(0.0, w) / 1000.0 * 0.25 * s.frac
+
+
+def zet_wp_verbruik(slots: list[Slot], watt: list[float | None]) -> float:
+    """Verwacht warmtepompverbruik (W per slot) optellen bij het huisverbruik. Geeft kWh."""
+    totaal = 0.0
+    for s, w in zip(slots, watt):
+        if w is None:
+            continue
+        kwh = max(0.0, w) / 1000.0 * 0.25 * s.frac
+        s.wp = kwh
+        s.verbruik += kwh
+        totaal += kwh
+    return totaal
+
+
+def ontlaad_reserve(
+    imp: list[float],
+    exp: list[float],
+    verbruik: list[float],
+    pv: list[float],
+    eta_c: float,
+    eta_d: float,
+    marge_eur: float,
+    eind_kwh: float,
+    ruimte_kwh: float,
+) -> list[float]:
+    """Per kwartier i: accu-inhoud (boven min-SOC) die na ontladen naar het net moet blijven.
+
+    Dat is wat het huis nodig heeft tot het eerste latere kwartier waarin inkopen
+    goedkoper is dan wat 1 kWh terugleveren nu oplevert. Valt zo'n kwartier niet
+    binnen de horizon, dan telt ook het verbruik direct na de horizon mee.
+    """
+    n = len(imp)
+    uit = [0.0] * n
+    for i in range(n):
+        # slijtage telt niet mee: die betaal je bij ontladen nu en bij later zelf gebruiken
+        drempel = exp[i] - marge_eur
+        stop = n
+        for j in range(i + 1, n):
+            if imp[j] <= drempel:
+                stop = j
+                break
+        eind = eind_kwh if stop == n else 0.0
+        nodig = benodigde_energie(verbruik[i + 1 : stop], pv[i + 1 : stop], eta_c, eta_d, eind, ruimte_kwh)
+        uit[i] = nodig[0]
+    return uit
 
 
 def zet_pv_solcast(slots: list[Slot], items: list[dict], tz: tzinfo, factor: float) -> bool:
@@ -265,6 +321,13 @@ def optimaliseer(slots: list[Slot], soc_pct: float, inst: Instellingen) -> dict[
         inst.reserve_na_horizon_kwh * inst.verbruik_marge, max(0.0, emax - emin),
     )
     na = len(acties)
+    if inst.reserve_bij_ontladen and not zelf:
+        reserve = ontlaad_reserve(
+            imp, exp, [v * inst.verbruik_marge for v in ld], pv_zeker, eta_c, eta_d,
+            inst.arbitrage_marge, inst.reserve_na_horizon_kwh * inst.verbruik_marge, max(0.0, emax - emin),
+        )
+    else:
+        reserve = [0.0] * n
 
     def stap(e: float, a: int, i: int) -> tuple[float, float, float, float]:
         m, f = acties[a]
@@ -285,7 +348,7 @@ def optimaliseer(slots: list[Slot], soc_pct: float, inst: Instellingen) -> dict[
                 ruimte = max(0.0, emax - e)
             b = min(pc[i] * f, ruimte / eta_c)
         else:
-            b = -min(pd[i] * f, max(0.0, e - emin) * eta_d)
+            b = -min(pd[i] * f, max(0.0, e - emin - reserve[i]) * eta_d)
         e2 = e + b * eta_c if b >= 0 else e + b / eta_d
         g = ld[i] - pv[i] + b
         k = g * imp[i] if g >= 0 else g * exp[i]
@@ -427,6 +490,8 @@ def optimaliseer(slots: list[Slot], soc_pct: float, inst: Instellingen) -> dict[
         "restwaarde_eur_kwh": round(eindprijs, 4),
         "pv_verwacht_kwh": round(sum(pv), 1),
         "verbruik_verwacht_kwh": round(sum(ld), 1),
+        "wp_verwacht_kwh": round(sum(s.wp for s in slots), 1),
+        "ontlaad_reserve_kwh": round(reserve[0], 1),
         "blokken": blokken,
         "slots": compact,
     }

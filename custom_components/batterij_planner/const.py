@@ -37,7 +37,14 @@ CONF_WP_BUITEN = "wp_buiten_temp_entity"
 CONF_WP_THERMOSTAAT = "wp_thermostaat_entity"
 CONF_WP_PV = "wp_pv_vermogen_entity"
 CONF_WP_MIN_MINUTEN = "wp_min_minuten"
-WP_ENTITY_KEYS = [CONF_WP_SETPOINT, CONF_WP_BUFFER, CONF_WP_BUITEN, CONF_WP_THERMOSTAAT, CONF_WP_PV]
+# voorspelling warmtepompverbruik (sinds 5.5.0)
+CONF_WEER = "weer_entity"
+CONF_WP_VERMOGEN = "wp_vermogen_entity"
+CONF_WP_WARMTE = "wp_warmte_entity"
+WP_ENTITY_KEYS = [
+    CONF_WEER, CONF_WP_VERMOGEN, CONF_WP_WARMTE,
+    CONF_WP_SETPOINT, CONF_WP_BUFFER, CONF_WP_BUITEN, CONF_WP_THERMOSTAAT, CONF_WP_PV,
+]
 # instellingen met prefix wp_ -> velden van warmtepomp.WpInstellingen
 WP_INSTELLING_KEYS = [
     "wp_basis_temp", "wp_verhoging", "wp_verlaging", "wp_min_temp", "wp_max_temp",
@@ -78,7 +85,11 @@ SUGGESTIES = {
     # warmtepomp-package (packages/warmtepomp.yaml) en Resideo T6
     CONF_WP_SETPOINT: "number.warmtepomp_temperatuur",
     CONF_WP_BUFFER: "sensor.wp_buffer_temperatuur",
-    CONF_WP_BUITEN: "sensor.wp_buiten_temperatuur",
+    CONF_WP_BUITEN: "sensor.warmtepomp_03_ambient_temperature",
+    # warmtepomp via ESPHome (wp-tuyapoort, apparaatnaam "Warmtepomp") en Met.no
+    CONF_WEER: "weather.forecast_home",
+    CONF_WP_VERMOGEN: "sensor.warmtepomp_44_power_input",
+    CONF_WP_WARMTE: "sensor.warmtepomp_43_heat_output",
     CONF_WP_THERMOSTAAT: "climate.thermostaat_t6_thermostat",
 }
 
@@ -98,6 +109,8 @@ STANDAARD_INSTELLINGEN: dict[str, float | str] = {
     "teruglever_opslag": 0.0182,
     "eindwaarde_factor": 1.0,
     "verbruik_fallback_w": 400.0,
+    "reserve_bij_ontladen": True,
+    "arbitrage_marge": 0.02,
     "vermogen_stappen": True,
     CONF_SPANNING: 51.2,
     CONF_VASTHOUDEN_STROOM: 0.0,

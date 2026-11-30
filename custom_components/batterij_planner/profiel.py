@@ -191,6 +191,15 @@ class VerbruiksProfiel:
     def pv_zeker_factor(self) -> float:
         return leer_pv_factor(self.pv_verhoudingen)
 
+    def herstart_leren(self) -> None:
+        """Tellers op nul: de volgende metingen tellen weer zwaar (bijv. na het apart
+        meten van de warmtepomp, waardoor het profiel iets anders gaat betekenen)."""
+        self.n_werkdag = [0] * 24
+        self.n_weekend = [0] * 24
+        self.n_per_dag = [[0] * 24 for _ in range(7)]
+        self.verbruik_verhoudingen = []
+        self._dag_werkelijk = self._dag_voorspeld = self._dag_dekking = 0.0
+
     # ------------------------------------------------------------ verbruik meten
     def meting(self, watt: float | None, t: datetime) -> None:
         """Nieuwe waarde van de verbruikssensor (of None bij onbekend)."""
