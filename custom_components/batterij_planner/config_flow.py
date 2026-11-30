@@ -33,6 +33,9 @@ from .const import (
     CONF_WERKMODUS_TOU,
     CONF_WP_BUFFER,
     CONF_WP_BUITEN,
+    CONF_WEER,
+    CONF_WP_VERMOGEN,
+    CONF_WP_WARMTE,
     CONF_WP_MIN_MINUTEN,
     CONF_WP_PV,
     CONF_WP_SETPOINT,
@@ -62,6 +65,9 @@ DOMEIN_PER_KEY = {
     CONF_WP_BUITEN: "sensor",
     CONF_WP_THERMOSTAAT: "climate",
     CONF_WP_PV: "sensor",
+    CONF_WEER: "weather",
+    CONF_WP_VERMOGEN: "sensor",
+    CONF_WP_WARMTE: "sensor",
 }
 
 
@@ -126,7 +132,10 @@ SECTIES: dict[str, list[str]] = {
         "capaciteit_kwh", "min_soc", "max_soc", "max_laad_w", "max_ontlaad_w",
         "vermogen_stappen", "rendement_laden", "rendement_ontladen", "slijtage_eur_kwh",
     ],
-    "prijzen": ["saldering", "saldering_correctie", "teruglever_opslag", "eindwaarde_factor"],
+    "prijzen": [
+        "saldering", "saldering_correctie", "teruglever_opslag", "eindwaarde_factor",
+        "reserve_bij_ontladen", "arbitrage_marge",
+    ],
     "voorspelling": ["pv_factor", "verbruik_fallback_w"],
     "omvormer": [CONF_SPANNING, CONF_VASTHOUDEN_STROOM, CONF_WERKMODUS_TOU],
     "meldingen": [CONF_NOTIFY],
@@ -188,6 +197,8 @@ def _instellingen_schema(hass: HomeAssistant, huidig: dict[str, Any]) -> vol.Sch
         "saldering_correctie": _num(0, 0.2, "any", "€/kWh"),
         "teruglever_opslag": _num(-0.1, 0.2, "any", "€/kWh"),
         "eindwaarde_factor": _num(0.3, 1.5, 0.05),
+        "reserve_bij_ontladen": selector.BooleanSelector(),
+        "arbitrage_marge": _num(0, 0.2, 0.005, "€/kWh"),
         "pv_factor": _num(0.3, 1.5, 0.05),
         "verbruik_fallback_w": _num(0, 5000, 10, "W"),
         CONF_SPANNING: _num(10, 1000, 0.1, "V"),

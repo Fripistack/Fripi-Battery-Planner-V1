@@ -1,6 +1,11 @@
+<img src="custom_components/batterij_planner/brand/icon.png" alt="" width="96" align="right">
+
 # Batterij Planner voor Home Assistant
 
-**Versie: 5.3.0** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
+**Versie: 5.5.0** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
+
+[![Openen in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Fripistack&repository=Fripi-Battery-Planner-V1&category=integration)
+[![Integratie toevoegen](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=batterij_planner)
 
 Batterij Planner is een custom integration die je thuisbatterij stuurt op de dynamische kwartierprijzen van Frank Energie. Je stelt alles in via het scherm, zonder YAML.
 
@@ -63,9 +68,12 @@ config/
 ```
 
 **Via HACS (aanbevolen, dan krijg je updates in Home Assistant):**
-1. HACS → ⋮ rechtsboven → **Aangepaste repositories**.
-2. URL `https://github.com/Fripistack/Fripi-Battery-Planner-V1`, type **Integratie** → Toevoegen.
-3. Zoek **Batterij Planner** → **Downloaden**.
+1. Klik op deze knop. Home Assistant opent HACS met deze repository al ingevuld:
+
+   [![Openen in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Fripistack&repository=Fripi-Battery-Planner-V1&category=integration)
+
+   Werkt de knop niet? HACS → ⋮ rechtsboven → **Aangepaste repositories**, URL `https://github.com/Fripistack/Fripi-Battery-Planner-V1`, type **Integratie** → Toevoegen.
+2. Zoek **Batterij Planner** → **Downloaden**.
 
 Nieuwe versies verschijnen daarna onder **Instellingen → Updates**. Klik op Installeren en herstart Home Assistant.
 
@@ -128,6 +136,36 @@ Zet je de schakelaar uit, dan worden beide Time-Charging-slots leeggemaakt en dr
 
 ---
 
+## Gebruiksmodus: goedkoop inkopen voor eigen verbruik (sinds 5.4.0)
+
+Met de keuzelijst **Use mode** kies je hoe de accu gebruikt wordt:
+
+| keuze | wat het doet |
+|---|---|
+| *Lowest cost (incl. discharging to grid)* | standaard, het gedrag van vóór 5.4.0: ook ontladen naar het net als dat loont |
+| *Buy cheap, keep for self-use* | in de goedkoopste kwartieren uit het net laden, **tot de hoeveelheid die het huis nodig heeft**, en die energie daarna vasthouden voor eigen verbruik. De accu ontlaadt nooit naar het net |
+
+In de tweede modus kiest de planner nog steeds per kwartier tussen laden, vasthouden en zelfverbruik, maar:
+
+- **nooit ontladen naar het net**; zonne-overschot mag wel worden teruggeleverd;
+- **niet meer inkopen dan nodig**: laden uit het net stopt bij de *benodigde energie* (sensor *Energy needed from battery*). Dat is het verwachte verbruik tot het eind van de bekende prijzen plus de 6 uur daarna, min 80 % van de verwachte zonne-energie, met verliezen meegerekend. Zonne-overschot mag de accu altijd verder vullen;
+- **vasthouden voor de dure uren**: zijn de nachtprijzen gewoon en de ochtendpiek duur, dan wordt de accu 's nachts niet leeggetrokken.
+
+De keuze blijft bewaard na een herstart.
+
+### Zelflerend
+
+Er staat nergens een vaste accugrootte of een vast verbruik in; alles volgt uit de instellingen en wat de planner meet. Daardoor werkt het ook in een ander huis met een andere accu.
+
+| wat | hoe het geleerd wordt |
+|---|---|
+| verbruik per uur | per weekdag (ma t/m zo) en per werkdag/weekend, als voortschrijdend gemiddelde. Het weekdagprofiel telt mee zodra een uur 3 metingen heeft. Het schuift vanzelf mee met de seizoenen |
+| verbruiksmarge | elke dag: werkelijk verbruik ÷ voorspeld verbruik. De marge is het 80e percentiel van de laatste 21 dagen (1,0 – 1,5). Op ongeveer 4 van de 5 dagen is de geschatte hoeveelheid dan genoeg. De eerste 3 dagen: 1,1 |
+
+De geleerde marge staat als attribuut bij *Energy needed from battery*.
+
+---
+
 ## Entiteiten
 
 Sinds 5.1.0 hebben de entiteiten Engelse namen. Entity-ID's van een bestaande installatie veranderen niet. Een nieuwe installatie krijgt Engelse ID's (tweede kolom).
@@ -138,7 +176,9 @@ Sinds 5.1.0 hebben de entiteiten Engelse namen. Entity-ID's van een bestaande in
 | Expected saving | `..._verwachte_besparing` / `..._expected_saving` | € beter dan alleen zelfverbruik, over de hele bekende horizon |
 | Next action | `..._volgende_actie` / `..._next_action` | bijv. `Discharge Tue 06:45–09:00` |
 | Target SOC end of block | `..._doel_soc_einde_blok` / `..._target_soc_end_of_block` | verwachte SOC aan het eind van het huidige blok |
-| Learned consumption last quarter | `..._geleerd_verbruik_laatste_kwartier` / `..._learned_consumption_last_quarter` | geleerd verbruik; attributen: profiel per uur |
+| Learned consumption last quarter | `..._geleerd_verbruik_laatste_kwartier` / `..._learned_consumption_last_quarter` | geleerd verbruik; attributen: profiel per uur en per weekdag |
+| Energy needed from battery | `sensor.batterij_planner_energy_needed_from_battery` | kWh die het huis tot het eind van de horizon uit de accu nodig heeft (zelflerend); attributen: SOC daarvoor, gepland netladen, geleerde marge |
+| Use mode | `select.batterij_planner_use_mode` | *Lowest cost* of *Buy cheap, keep for self-use* |
 | Control inverter | `switch.batterij_planner_sturing_actief` / `switch.batterij_planner_control_inverter` | omvormer wel/niet aansturen |
 | Heat pump target temperature | `sensor.batterij_planner_heat_pump_target_temperature` | gewenste streeftemperatuur buffervat + waarom |
 | Control heat pump | `switch.batterij_planner_control_heat_pump` | buffervat wel/niet aansturen |
@@ -203,6 +243,57 @@ Het huis is een veel grotere warmtebuffer dan 100 L. Daarom kan de planner ook h
 
 **Instellen:** Configureren → **Heat pump**: kies bij *Room thermostat* de T6 (`climate.thermostaat_t6_thermostat`) en stel in de groep *Room thermostat* de stappen en grenzen in. Een buffervat-entiteit is niet nodig. De sensor **Thermostat target temperature** laat zien wat de planner zou doen; pas met de schakelaar **Control thermostat** wordt er geschreven. De entiteiten uit het package `warmtepomp.yaml` (`sensor.wp_buffer_temperatuur`, `sensor.wp_buiten_temperatuur`, `number.warmtepomp_temperatuur`) worden automatisch voorgesteld.
 
+## Warmtepompverbruik voorspellen (sinds 5.5.0)
+
+Bij kou is de warmtepomp de grootste verbruiker (bij 0 °C ongeveer 24 kWh per dag). Een gemiddeld verbruiksprofiel ziet dat niet aankomen. Daardoor kon de accu op de piek naar het net worden leeggeleverd, waarna 's avonds en 's ochtends op dure uren werd ingekocht. Sinds 5.5.0 voorspelt de planner het warmtepompverbruik apart, op basis van de weersvoorspelling.
+
+**Hoe het werkt**
+
+1. Het huisverbruik wordt gesplitst: het lerende uurprofiel leert het huis **zonder** warmtepomp, de warmtepomp krijgt een eigen model.
+2. Elk uur leert de planner het gemiddelde vermogen van de warmtepomp bij de gemeten buitentemperatuur (vakken van 2 °C), plus een dagpatroon (bijv. nachtverlaging). Met een warmtesensor leert hij ook de COP en de warmtevraag per graad kouder.
+3. Met de uurtemperatuur uit de weersvoorspelling (`weather.get_forecasts`) berekent hij per kwartier het verwachte warmtepompverbruik. Kouder dan ooit gemeten? Dan trekt hij de geleerde lijn door (graaddagen-idee: per graad kouder lineair meer).
+4. **Reserve bij ontladen naar het net** (Configureren → Settings → Prices): de accu ontlaadt alleen naar het net zolang er genoeg overblijft voor het eigen verbruik (× de geleerde marge, inclusief warmtepomp) tot het eerste kwartier waarin inkopen minstens € 0,02 goedkoper is dan wat terugleveren nu oplevert. Is de avond duidelijk goedkoper dan de piek, dan mag de accu op de piek gewoon leeg.
+
+**Wat als een bron wegvalt**
+
+| situatie | wat de planner doet |
+|---|---|
+| geen weersvoorspelling | rekent met de huidige buitentemperatuur |
+| ook geen buitentemperatuur | rekent met het geleerde gemiddelde warmtepompverbruik per uur van de dag |
+| warmtepomp-vermogen onbekend (ESPHome offline) | die tijd wordt niet geleerd, zodat het profiel niet vervuilt; de voorspelling gaat gewoon door |
+| nog niets geleerd (eerste uren) | plant zoals vóór 5.5.0 |
+
+Waarden uit de Tuya-integratie worden niet gebruikt.
+
+**Instellen:** Configureren → **Heat pump** → *Devices*:
+
+| veld | voorbeeld (ESPHome *wp-tuyapoort*, apparaat *Warmtepomp*) |
+|---|---|
+| Weather forecast | `weather.forecast_home` (Met.no) of Buienradar |
+| Heat pump power input | `sensor.warmtepomp_44_power_input` (W), of de CT-klem van de warmtepompgroep |
+| Heat pump heat output | `sensor.warmtepomp_43_heat_output` (kW, optioneel, voor COP en warmtevraag) |
+| Outdoor temperature | `sensor.warmtepomp_03_ambient_temperature` (leeg = temperatuur van de weer-entiteit) |
+
+Zodra je de vermogenssensor voor het eerst instelt, begint het huisprofiel opnieuw met leren (de eerste metingen tellen zwaar, dus binnen een dag is het weer bruikbaar). Het warmtepompmodel heeft ongeveer 3 uur per temperatuurvak nodig; na een paar dagen met wisselend weer is het bruikbaar.
+
+**Nieuwe sensor *Heat pump expected energy*:** verwacht warmtepompverbruik (kWh) tot het eind van de bekende prijzen. Attributen: per dag, de gebruikte bron, de voorspelde temperaturen, het geleerde verbruik per temperatuur, de COP per temperatuur, de extra kWh per graad kouder en de huidige ontlaadreserve.
+
+> **Tip rendement:** 95 % laden × 95 % ontladen = 90 % rondrit. Voor Solis met Dyness is 92 % × 92 % (ongeveer 85 %) realistischer. Aanpassen via Configureren → Settings → Battery.
+
+### Volgende stap: de warmtepomp meeplannen (gepland voor 5.6.0)
+
+De warmtepomp gaat dan samen met de accu gepland worden: in goedkope of zonnige uren iets voorverwarmen, in dure uren iets uitstellen, binnen een comfortband. De rekenlogica (`warmte.py`) heeft geen Home Assistant en geen entity-namen, zodat dezelfde module ook naar de Deye-integratie en naar andere warmtepompen kan. Bij het instellen koppel je alleen rollen aan entities: aan/uit, weersafhankelijke regeling aan/uit, setpoint, delta of stooklijn, vermogen, warmte en buitentemperatuur.
+
+**Veiligheid: *Bediening toestaan* staat alleen aan als er echt geschakeld wordt.** De ESPHome-schakelaar *Bediening toestaan* blijft normaal uit. Zo gaat de planner te werk:
+
+1. **Controleberekening:** elk kwartier vergelijkt de planner de gewenste stand met de werkelijke stand van de warmtepomp (teruggelezen uit ESPHome). Alleen als ze verschillen, én de minimale looptijd/stilstand en het maximum aantal schakelacties per dag dat toelaten, én de gewenste waarde binnen de ingestelde grenzen valt, gaat hij verder.
+2. **Openen:** *Bediening toestaan* aan, korte wachttijd, dan precies één schrijfactie (bijv. stooklijn of setpoint).
+3. **Terugcontrole:** de planner leest de nieuwe waarde terug. Klopt die niet, dan nog één poging; mislukt dat ook, dan zet hij de sturing uit en stuurt een melding.
+4. **Sluiten:** *Bediening toestaan* direct weer uit, ook als er iets misging (in een `finally`).
+5. **Waakhond:** staat *Bediening toestaan* langer dan 2 minuten aan zonder schrijfactie van de planner, dan zet de planner hem uit. Na een herstart van Home Assistant zet de planner hem altijd eerst uit (ESPHome start zelf ook al met *uit*).
+
+Elke schrijfactie komt in `laatste_schrijfacties` en in het logboek, zodat je kunt nalezen wat er wanneer gebeurde.
+
 ## Saldering
 
 - **Automatisch** (standaard): t/m 31-12-2026 is terugleveren evenveel waard als de afnameprijs van dat kwartier, vanaf 1-1-2027 marktprijs + opslag (€ 0,0182). Dit wordt per kwartier bepaald, dus ook de jaarwissel gaat goed.
@@ -246,6 +337,21 @@ logger:
 ```
 
 ## Versiegeschiedenis
+
+### 5.5.0
+- Nieuw: warmtepompverbruik voorspellen op basis van de weersvoorspelling. Het verbruik wordt gesplitst in huis (lerend uurprofiel) en warmtepomp (zelflerend model per buitentemperatuur, met dagpatroon, COP en warmtevraag per graad). Nieuwe velden onder Configureren → Heat pump: *Weather forecast*, *Heat pump power input*, *Heat pump heat output*. Werkt met de ESPHome-warmtepomp; geen Tuya-waarden.
+- Nieuw: *Keep a reserve when discharging to the grid* (standaard aan) en *Minimum price advantage for discharging to the grid* (€ 0,02). Voorkomt een lege accu na de piek gevolgd door inkopen op dure avond- en ochtenduren.
+- Nieuwe sensor *Heat pump expected energy*. In het plan: `wp_verwacht_kwh` en `ontlaad_reserve_kwh`.
+- Terugval als een bron wegvalt: huidige temperatuur, daarna het geleerde gemiddelde per uur.
+- Ontwerp voor 5.6.0 vastgelegd: de warmtepomp meeplannen, met *Bediening toestaan* alleen aan op het moment van schakelen.
+
+### 5.4.1
+- Eigen icoon en logo (map `brand/`), die Home Assistant (recente versies) toont bij Apparaten & diensten. Het icoon staat ook bovenaan deze README.
+- README: knoppen **Openen in HACS** en **Integratie toevoegen** (my.home-assistant.io).
+
+### 5.4.0
+- Nieuwe gebruiksmodus *Buy cheap, keep for self-use* (keuzelijst **Use mode**): goedkoop inkopen tot de benodigde hoeveelheid, vasthouden voor eigen verbruik, nooit ontladen naar het net.
+- Zelflerende benodigde energie: verbruiksprofiel nu ook per weekdag en een geleerde verbruiksmarge. Nieuwe sensor *Energy needed from battery*.
 
 ### 5.3.0
 - Nieuw: vermogensstappen. Laden en ontladen kan nu ook op 33 % of 66 % van het maximale vermogen (in plaats van alleen vol vermogen). Aan/uit via *Settings → Battery → Power steps 33 % / 66 %* (standaard aan). De stap staat in de blokken (`vermogen_pct`), *Next action* en de melding; de laad-/ontlaadstroom volgt de stap.

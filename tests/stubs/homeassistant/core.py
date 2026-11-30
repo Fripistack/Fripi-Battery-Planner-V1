@@ -14,7 +14,13 @@ class _States:
     def set(s, e, st, attrs=None): s.d[e]=State(e, st, attrs)
 class _Services:
     def __init__(s, hass): s.calls=[]; s.hass=hass
-    async def async_call(s, domain, service, data, blocking=False):
+    async def async_call(s, domain, service, data, blocking=False, return_response=False):
+        if return_response:
+            s.calls.append((domain, service, dict(data)))
+            antwoord = getattr(s.hass, "antwoorden", {}).get((domain, service))
+            if antwoord is None:
+                raise RuntimeError("service niet beschikbaar")
+            return antwoord
         s.calls.append((domain, service, dict(data)))
         e=data.get("entity_id")
         if e:

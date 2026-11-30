@@ -107,13 +107,17 @@
               "saldering": "Net metering (salderingsregeling)",
               "saldering_correctie": "Feed-in deduction while net metering",
               "teruglever_opslag": "Feed-in premium without net metering",
-              "eindwaarde_factor": "Value of remaining charge at the end of the plan"
+              "eindwaarde_factor": "Value of remaining charge at the end of the plan",
+              "reserve_bij_ontladen": "Keep a reserve when discharging to the grid",
+              "arbitrage_marge": "Minimum price advantage for discharging to the grid"
             },
             "data_description": {
               "saldering": "Automatic: until 31-12-2026 exported energy is worth the full import price of that quarter (net metering); from 1-1-2027 market price + premium. Decided per quarter, so the turn of the year is handled correctly. Choose 'Never' if you export more than you import over a year (excess is not netted).",
               "saldering_correctie": "Amount subtracted from the import price to get the feed-in value while net metering applies. Normally 0.",
               "teruglever_opslag": "Amount added to the market price for exported energy once net metering has ended. Frank Energie: € 0.0182/kWh.",
-              "eindwaarde_factor": "Energy still in the battery at the end of the known prices is valued at the 75th-percentile price of the last 24 hours × this factor (never more than the cheapest price in the last 4 hours). Higher = keep more charge for the next day; lower = discharge more before the horizon ends."
+              "eindwaarde_factor": "Energy still in the battery at the end of the known prices is valued at the 75th-percentile price of the last 24 hours × this factor (never more than the cheapest price in the last 4 hours). Higher = keep more charge for the next day; lower = discharge more before the horizon ends.",
+              "reserve_bij_ontladen": "Only discharge to the grid as long as enough stays in the battery for your own consumption (× the learned margin, including the expected heat pump consumption) until the first quarter in which buying is cheaper than what exporting earns now. Prevents an empty battery after the peak followed by buying during expensive evening or morning hours.",
+              "arbitrage_marge": "Buying later only counts as cheaper if it is at least this much below the feed-in price now. Higher = keep more for your own use; 0 = pure price comparison."
             }
           },
           "voorspelling": {
@@ -212,14 +216,20 @@
               "wp_buffer_temp_entity": "Buffer tank temperature (optional)",
               "wp_buiten_temp_entity": "Outdoor temperature (optional)",
               "wp_thermostaat_entity": "Room thermostat (optional)",
-              "wp_pv_vermogen_entity": "Solar power (optional)"
+              "wp_pv_vermogen_entity": "Solar power (optional)",
+              "weer_entity": "Weather forecast (optional)",
+              "wp_vermogen_entity": "Heat pump power input (optional)",
+              "wp_warmte_entity": "Heat pump heat output (optional)"
             },
             "data_description": {
               "wp_setpoint_entity": "The entity that sets the target temperature of the buffer tank (Tuya Local or Tuya): a climate, water_heater or number entity. The planner writes the target temperature here.",
               "wp_buffer_temp_entity": "Actual buffer tank temperature. Only shown for information on the dashboard.",
-              "wp_buiten_temp_entity": "Outdoor temperature sensor (heat pump, weather station or weather integration sensor). Needed for the heating curve.",
+              "wp_buiten_temp_entity": "Measured outdoor temperature (for example ESPHome '03 Ambient temperature'). Used to learn the heat pump consumption per temperature and for the heating curve. Empty: the current temperature of the weather entity is used.",
               "wp_thermostaat_entity": "Resideo/Honeywell T6 climate entity. Used for heat demand (hvac_action 'heating' → circulation pump on: the buffer setpoint is then not lowered during expensive hours) and, with **Control thermostat** switched on, its setpoint is shifted.",
-              "wp_pv_vermogen_entity": "Solar power in W (Solis Modbus: Total PV Power). Solar surplus = solar power − household load power."
+              "wp_pv_vermogen_entity": "Solar power in W (Solis Modbus: Total PV Power). Solar surplus = solar power − household load power.",
+              "weer_entity": "Weather entity with an hourly forecast (for example Met.no weather.forecast_home or Buienradar). The planner uses the forecast outdoor temperature to predict the heat pump consumption per quarter.",
+              "wp_vermogen_entity": "Electrical power of the heat pump in W or kW (for example ESPHome '44 Power input' or a CT clamp). With this sensor the planner learns how much the heat pump uses at each outdoor temperature, and the household profile is learned without the heat pump.",
+              "wp_warmte_entity": "Heat output in W or kW (for example ESPHome '43 Heat output'). Optional: only used to show the learned COP and heat demand per degree."
             }
           },
           "regeling": {
@@ -319,6 +329,12 @@
       },
       "t6_doel": {
         "name": "Thermostat target temperature"
+      },
+      "benodigd": {
+        "name": "Energy needed from battery"
+      },
+      "wp_verwacht": {
+        "name": "Heat pump expected energy"
       }
     },
     "switch": {
@@ -335,6 +351,15 @@
     "button": {
       "herbereken": {
         "name": "Recalculate plan"
+      }
+    },
+    "select": {
+      "gebruiksmodus": {
+        "name": "Use mode",
+        "state": {
+          "optimaal": "Lowest cost (incl. discharging to grid)",
+          "inkopen_zelfverbruik": "Buy cheap, keep for self-use"
+        }
       }
     }
   }
