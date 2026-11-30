@@ -17,8 +17,11 @@ from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import optimizer, warmtepomp
+from . import optimizer, warmte, warmtepomp
 from .const import (
+    CONF_WEER,
+    CONF_WP_VERMOGEN,
+    CONF_WP_WARMTE,
     CONF_WP_BUFFER,
     CONF_WP_BUITEN,
     CONF_WP_MIN_MINUTEN,
@@ -53,6 +56,7 @@ from .profiel import VerbruiksProfiel
 
 _LOGGER = logging.getLogger(__name__)
 ONGELDIG = ("unknown", "unavailable", "none", "")
+FORECAST_GELDIG = timedelta(minutes=30)
 
 
 class PlanFout(Exception):
@@ -96,6 +100,16 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._t6_handmatig: str | None = None
         self.t6_laatste_actie: str | None = None
         self.profiel = VerbruiksProfiel(hass, entry.entry_id, float(self.conf["verbruik_fallback_w"]))
+        # warmtepompverbruik: zelflerend model per buitentemperatuur (sinds 5.5.0)
+        self.warmte = warmte.WarmteModel()
+        self._warmte_store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.warmte")
+        self._wp_elek = warmte.Integrator()
+        self._wp_warmte = warmte.Integrator()
+        self._buiten = warmte.Integrator()
+        self._profiel_gesplitst = False
+        self._forecast: dict[datetime, float] = {}
+        self._forecast_tijd: datetime | None = None
+        self.wp_voorspelling: dict[str, Any] = {}
         self._modus_store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.gebruiksmodus")
         self.gebruiksmodus: str = optimizer.GEBRUIKSMODI[0]
         self._lock = asyncio.Lock()
@@ -107,19 +121,30 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ------------------------------------------------------------------ levensloop
     async def async_start(self) -> None:
         await self.profiel.async_load()
+        data = await self._warmte_store.async_load() or {}
+        self.warmte.van_dict(data.get("model"))
+        self._profiel_gesplitst = bool(data.get("profiel_gesplitst"))
+        if self.conf.get(CONF_WP_VERMOGEN) and not self._profiel_gesplitst:
+            # het profiel leerde tot nu toe inclusief warmtepomp: snel opnieuw leren zonder
+            self.profiel.herstart_leren()
+            self._profiel_gesplitst = True
+            await self._warmte_bewaar()
         opgeslagen = await self._modus_store.async_load() or {}
         if opgeslagen.get("modus") in optimizer.GEBRUIKSMODI:
             self.gebruiksmodus = opgeslagen["modus"]
         verbruik = self.conf.get(CONF_VERBRUIK)
-        self.profiel.meting(_float(self.hass.states.get(verbruik)), dt_util.now())
+        nu = dt_util.now()
+        self._wp_metingen(None, nu)
+        self.profiel.meting(self._huis_w(), nu)
         self._unsubs.append(
             async_track_time_change(self.hass, self._tik_plan, minute=list(range(0, 60, 5)), second=20)
         )
         self._unsubs.append(
             async_track_time_change(self.hass, self._tik_kwartier, minute=[0, 15, 30, 45], second=0)
         )
-        if verbruik:
-            self._unsubs.append(async_track_state_change_event(self.hass, [verbruik], self._verbruik_event))
+        volg = [e for e in [verbruik] + [e for e, _ in self._wp_bronnen()] if e]
+        if volg:
+            self._unsubs.append(async_track_state_change_event(self.hass, volg, self._verbruik_event))
         if self.conf.get(CONF_PRIJS_MORGEN):
             self._unsubs.append(
                 async_track_state_change_event(self.hass, [self.conf[CONF_PRIJS_MORGEN]], self._prijzen_event)
@@ -138,6 +163,120 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             unsub()
         self._unsubs.clear()
         await self.profiel.async_save()
+        await self._warmte_bewaar()
+
+    async def _warmte_bewaar(self) -> None:
+        await self._warmte_store.async_save(
+            {"model": self.warmte.naar_dict(), "profiel_gesplitst": self._profiel_gesplitst}
+        )
+
+    # ------------------------------------------------------------------ warmtepomp-metingen
+    def _wp_bronnen(self) -> list[tuple[str, warmte.Integrator]]:
+        """(entity, integrator) voor vermogen, warmte en buitentemperatuur."""
+        uit = []
+        if self.conf.get(CONF_WP_VERMOGEN):
+            uit.append((self.conf[CONF_WP_VERMOGEN], self._wp_elek))
+            if self.conf.get(CONF_WP_WARMTE):
+                uit.append((self.conf[CONF_WP_WARMTE], self._wp_warmte))
+            for bron in (self.conf.get(CONF_WP_BUITEN), self.conf.get(CONF_WEER)):
+                if bron:
+                    uit.append((bron, self._buiten))
+        return uit
+
+    def _wp_metingen(self, entity_id: str | None, nu: datetime) -> None:
+        """Integrators bijwerken (entity_id None = allemaal)."""
+        waarde = {id(self._wp_elek): self._wp_w, id(self._wp_warmte): self._warmte_w, id(self._buiten): self._buiten_temp}
+        gedaan = set()
+        for bron, integ in self._wp_bronnen():
+            if (entity_id is None or bron == entity_id) and id(integ) not in gedaan:
+                integ.meting(waarde[id(integ)](), nu)
+                gedaan.add(id(integ))
+
+    def _buiten_temp(self) -> float | None:
+        """Gemeten buitentemperatuur: sensor, anders de huidige waarde van de weer-entiteit."""
+        t = _float(self.hass.states.get(self.conf.get(CONF_WP_BUITEN) or ""))
+        if t is None:
+            t = _float_attr(self.hass.states.get(self.conf.get(CONF_WEER) or ""), "temperature")
+        return t
+
+    def _wp_w(self) -> float | None:
+        st = self.hass.states.get(self.conf.get(CONF_WP_VERMOGEN) or "")
+        w = _float(st)
+        if w is not None and (st.attributes.get("unit_of_measurement") or "W").lower() == "kw":
+            w *= 1000.0
+        return w
+
+    def _warmte_w(self) -> float | None:
+        st = self.hass.states.get(self.conf.get(CONF_WP_WARMTE) or "")
+        w = _float(st)
+        if w is not None and (st.attributes.get("unit_of_measurement") or "W").lower() == "kw":
+            w *= 1000.0
+        return w
+
+    def _huis_w(self) -> float | None:
+        """Huisverbruik voor het profiel: zonder warmtepomp als die apart gemeten wordt."""
+        totaal = _float(self.hass.states.get(self.conf.get(CONF_VERBRUIK) or ""))
+        if totaal is None or not self.conf.get(CONF_WP_VERMOGEN):
+            return totaal
+        wp = self._wp_w()
+        if wp is None:
+            # warmtepompmeting weg: dit stuk niet leren (anders vervuilt het profiel)
+            return None
+        return max(0.0, totaal - wp)
+
+    def _wp_uur_afsluiten(self, now: datetime) -> None:
+        elek = self._wp_elek.gemiddelde(now, warmte.MIN_DEKKING_S)
+        warm = self._wp_warmte.gemiddelde(now, warmte.MIN_DEKKING_S)
+        temp = self._buiten.gemiddelde(now, warmte.MIN_DEKKING_S)
+        uur = (now - timedelta(minutes=1)).hour
+        if self.warmte.uur_meting(uur, elek, temp, warm):
+            self._warmte_store.async_delay_save(
+                lambda: {"model": self.warmte.naar_dict(), "profiel_gesplitst": self._profiel_gesplitst}, 300
+            )
+
+    async def _haal_forecast(self, nu: datetime) -> None:
+        """Uurvoorspelling van de buitentemperatuur ophalen (hooguit elk half uur)."""
+        weer = self.conf.get(CONF_WEER)
+        if not weer or (self._forecast_tijd and nu - self._forecast_tijd < FORECAST_GELDIG):
+            return
+        self._forecast_tijd = nu
+        try:
+            antwoord = await self.hass.services.async_call(
+                "weather", "get_forecasts", {"entity_id": weer, "type": "hourly"},
+                blocking=True, return_response=True,
+            )
+            items = ((antwoord or {}).get(weer) or {}).get("forecast") or []
+        except Exception as err:  # noqa: BLE001 - zonder voorspelling rekent de planner gewoon door
+            _LOGGER.debug("Batterij Planner: weersvoorspelling niet beschikbaar: %s", err)
+            items = []
+        temps = warmte.temperaturen_uit_forecast(items, lambda v: dt_util.parse_datetime(str(v)))
+        if temps:
+            self._forecast = {dt_util.as_local(k): v for k, v in temps.items()}
+        elif self._forecast and max(self._forecast) < nu:
+            self._forecast = {}
+
+    def _wp_verwachting(self, momenten: list[datetime]) -> tuple[list[float | None], str]:
+        """Verwacht warmtepompvermogen (W) per moment + de gebruikte bron."""
+        if not self.conf.get(CONF_WP_VERMOGEN):
+            return [None] * len(momenten), "geen"
+        nu_temp = self._buiten_temp()
+        uit: list[float | None] = []
+        bronnen = set()
+        for t in momenten:
+            temp = warmte.temp_op(self._forecast, t) if self._forecast else None
+            if temp is not None:
+                bronnen.add("weersvoorspelling")
+            elif nu_temp is not None:
+                temp = nu_temp
+                bronnen.add("huidige_temperatuur")
+            w = self.warmte.voorspel_w(t.hour, temp)
+            if w is not None and temp is None:
+                bronnen.add("gemiddelde_per_uur")
+            uit.append(w)
+        if all(w is None for w in uit):
+            return uit, "nog_niet_geleerd"
+        volgorde = ("weersvoorspelling", "huidige_temperatuur", "gemiddelde_per_uur")
+        return uit, "+".join(b for b in volgorde if b in bronnen)
 
     # ------------------------------------------------------------------ events
     async def _tik_plan(self, _now: datetime) -> None:
@@ -146,10 +285,16 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @callback
     def _tik_kwartier(self, now: datetime) -> None:
         self.profiel.afsluiten(now)
+        if now.minute == 0 and self.conf.get(CONF_WP_VERMOGEN):
+            self._wp_uur_afsluiten(now)
 
     @callback
     def _verbruik_event(self, event: Event[EventStateChangedData]) -> None:
-        self.profiel.meting(_float(event.data["new_state"]), dt_util.now())
+        nu = dt_util.now()
+        entity_id = event.data.get("entity_id") or getattr(event.data.get("new_state"), "entity_id", None)
+        if entity_id:
+            self._wp_metingen(entity_id, nu)
+        self.profiel.meting(self._huis_w(), nu)
 
     @callback
     def _prijzen_event(self, event: Event[EventStateChangedData]) -> None:
@@ -194,7 +339,7 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if k in namen and v is not None:
                 if k == "saldering":
                     waarden[k] = v
-                elif k == "vermogen_stappen":
+                elif k in ("vermogen_stappen", "reserve_bij_ontladen"):
                     waarden[k] = bool(v)
                 else:
                     waarden[k] = float(v)
@@ -232,12 +377,17 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         optimizer.zet_terugleverprijs(slots, inst)
         per_dag = self.profiel.profiel_per_dag()
         optimizer.zet_verbruik(slots, self.profiel.werkdag, self.profiel.weekend, inst.verbruik_fallback_w, per_dag)
-        # verwacht verbruik in de 6 uur na het eind van de horizon (wat de accu dan nog moet leveren)
+        await self._haal_forecast(nu)
         eind = slots[-1].eind
+        na_horizon = [eind + timedelta(hours=h) for h in range(6)]
+        wp_w, wp_bron = self._wp_verwachting([s.start for s in slots] + na_horizon)
+        wp_slots, wp_na = wp_w[: len(slots)], wp_w[len(slots):]
+        optimizer.zet_wp_verbruik(slots, wp_slots)
+        # verwacht verbruik in de 6 uur na het eind van de horizon (wat de accu dan nog moet leveren)
         inst.reserve_na_horizon_kwh = sum(
-            per_dag[(eind + timedelta(hours=h)).weekday()][(eind + timedelta(hours=h)).hour] / 1000.0
-            for h in range(6)
+            (per_dag[t.weekday()][t.hour] + (wp_na[h] or 0.0)) / 1000.0 for h, t in enumerate(na_horizon)
         )
+        self.wp_voorspelling = self._wp_samenvatting(slots, wp_bron, nu)
 
         solcast = self._attr_lijst(self.conf.get(CONF_SOLCAST_VANDAAG), "detailedForecast") + self._attr_lijst(
             self.conf.get(CONF_SOLCAST_MORGEN), "detailedForecast"
@@ -262,10 +412,30 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         resultaat = await self.hass.async_add_executor_job(optimizer.optimaliseer, slots, soc, inst)
         resultaat["pv_bron"] = pv_bron
         resultaat["leren"] = self.profiel.status()
+        resultaat["wp_voorspelling"] = self.wp_voorspelling
         deel = (resultaat.get("vermogen_pct") or 100) / 100.0
         resultaat["laad_vermogen_w"] = round(inst.max_laad_w * deel)
         resultaat["ontlaad_vermogen_w"] = round(inst.max_ontlaad_w * deel)
         return resultaat
+
+    def _wp_samenvatting(self, slots: list[optimizer.Slot], bron: str, nu: datetime) -> dict[str, Any]:
+        """Verwacht warmtepompverbruik per dag + wat het model geleerd heeft."""
+        per_dag: dict[str, float] = {}
+        for s in slots:
+            d = s.start.date().isoformat()
+            per_dag[d] = per_dag.get(d, 0.0) + s.wp
+        temps = {}
+        for t, v in sorted(self._forecast.items()):
+            if t >= nu - timedelta(hours=1) and len(temps) < 48:
+                temps[t.strftime("%a %H:%M")] = v
+        return {
+            "bron": bron,
+            "kwh_per_dag": {d: round(v, 1) for d, v in per_dag.items()},
+            "kwh_horizon": round(sum(s.wp for s in slots), 1),
+            "buiten_temp_nu": self._buiten_temp(),
+            "voorspelling_temp": temps,
+            **self.warmte.status(),
+        }
 
     # ------------------------------------------------------------------ sturing
     async def async_naar_zelfverbruik(self) -> None:

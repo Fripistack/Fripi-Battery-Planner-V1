@@ -31,7 +31,7 @@ async def async_setup_entry(
     c = entry.runtime_data
     async_add_entities(
         [ModusSensor(c), BesparingSensor(c), VolgendeActieSensor(c), DoelSocSensor(c), VerbruikSensor(c), BenodigdSensor(c),
-         WarmtepompDoelSensor(c), ThermostaatDoelSensor(c)]
+         WarmtepompDoelSensor(c), ThermostaatDoelSensor(c), WpVerwachtSensor(c)]
     )
 
 
@@ -61,7 +61,7 @@ class ModusSensor(BatterijPlannerEntity, SensorEntity):
             "fout", "blok_einde", "vermogen_pct", "laad_vermogen_w", "ontlaad_vermogen_w", "soc_nu", "soc_doel_einde_blok", "kosten_plan", "kosten_zelfverbruik",
             "doorvoer_kwh", "horizon_einde", "kwartieren", "restwaarde_eur_kwh", "pv_bron",
             "gebruiksmodus", "benodigd_kwh", "benodigd_soc", "netladen_gepland_kwh", "leren",
-            "pv_verwacht_kwh", "verbruik_verwacht_kwh", "sturing_actief", "bijgewerkt", "blokken", "slots",
+            "pv_verwacht_kwh", "verbruik_verwacht_kwh", "wp_verwacht_kwh", "ontlaad_reserve_kwh", "sturing_actief", "bijgewerkt", "blokken", "slots",
         )
         attrs = {k: d[k] for k in sleutels if k in d}
         attrs["laatste_schrijfacties"] = self.coordinator.laatste_schrijfacties
@@ -175,6 +175,34 @@ class BenodigdSensor(BatterijPlannerEntity, SensorEntity):
         for k in ("verbruik_marge", "verbruik_dagen_geleerd", "verbruik_verhoudingen"):
             attrs[k] = status[k]
         return attrs
+
+
+class WpVerwachtSensor(BatterijPlannerEntity, SensorEntity):
+    """Verwacht warmtepompverbruik over de bekende prijshorizon + wat er geleerd is."""
+
+    _attr_translation_key = "wp_verwacht"
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:heat-pump"
+    _unrecorded_attributes = frozenset({"voorspelling_temp", "dagpatroon", "verbruik_w_per_temp", "cop_per_temp"})
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "wp_verwacht")
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self.coordinator.wp_voorspelling)
+
+    @property
+    def native_value(self) -> float | None:
+        return self.coordinator.wp_voorspelling.get("kwh_horizon")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        d = self.coordinator.data or {}
+        return {**self.coordinator.wp_voorspelling, "ontlaad_reserve_kwh": d.get("ontlaad_reserve_kwh"),
+                "horizon_einde": d.get("horizon_einde")}
 
 
 class WarmtepompDoelSensor(BatterijPlannerEntity, SensorEntity):

@@ -2,7 +2,7 @@
 
 # Batterij Planner voor Home Assistant
 
-**Versie: 5.4.1** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
+**Versie: 5.5.0** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
 
 [![Openen in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Fripistack&repository=Fripi-Battery-Planner-V1&category=integration)
 [![Integratie toevoegen](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=batterij_planner)
@@ -243,6 +243,57 @@ Het huis is een veel grotere warmtebuffer dan 100 L. Daarom kan de planner ook h
 
 **Instellen:** Configureren → **Heat pump**: kies bij *Room thermostat* de T6 (`climate.thermostaat_t6_thermostat`) en stel in de groep *Room thermostat* de stappen en grenzen in. Een buffervat-entiteit is niet nodig. De sensor **Thermostat target temperature** laat zien wat de planner zou doen; pas met de schakelaar **Control thermostat** wordt er geschreven. De entiteiten uit het package `warmtepomp.yaml` (`sensor.wp_buffer_temperatuur`, `sensor.wp_buiten_temperatuur`, `number.warmtepomp_temperatuur`) worden automatisch voorgesteld.
 
+## Warmtepompverbruik voorspellen (sinds 5.5.0)
+
+Bij kou is de warmtepomp de grootste verbruiker (bij 0 °C ongeveer 24 kWh per dag). Een gemiddeld verbruiksprofiel ziet dat niet aankomen. Daardoor kon de accu op de piek naar het net worden leeggeleverd, waarna 's avonds en 's ochtends op dure uren werd ingekocht. Sinds 5.5.0 voorspelt de planner het warmtepompverbruik apart, op basis van de weersvoorspelling.
+
+**Hoe het werkt**
+
+1. Het huisverbruik wordt gesplitst: het lerende uurprofiel leert het huis **zonder** warmtepomp, de warmtepomp krijgt een eigen model.
+2. Elk uur leert de planner het gemiddelde vermogen van de warmtepomp bij de gemeten buitentemperatuur (vakken van 2 °C), plus een dagpatroon (bijv. nachtverlaging). Met een warmtesensor leert hij ook de COP en de warmtevraag per graad kouder.
+3. Met de uurtemperatuur uit de weersvoorspelling (`weather.get_forecasts`) berekent hij per kwartier het verwachte warmtepompverbruik. Kouder dan ooit gemeten? Dan trekt hij de geleerde lijn door (graaddagen-idee: per graad kouder lineair meer).
+4. **Reserve bij ontladen naar het net** (Configureren → Settings → Prices): de accu ontlaadt alleen naar het net zolang er genoeg overblijft voor het eigen verbruik (× de geleerde marge, inclusief warmtepomp) tot het eerste kwartier waarin inkopen minstens € 0,02 goedkoper is dan wat terugleveren nu oplevert. Is de avond duidelijk goedkoper dan de piek, dan mag de accu op de piek gewoon leeg.
+
+**Wat als een bron wegvalt**
+
+| situatie | wat de planner doet |
+|---|---|
+| geen weersvoorspelling | rekent met de huidige buitentemperatuur |
+| ook geen buitentemperatuur | rekent met het geleerde gemiddelde warmtepompverbruik per uur van de dag |
+| warmtepomp-vermogen onbekend (ESPHome offline) | die tijd wordt niet geleerd, zodat het profiel niet vervuilt; de voorspelling gaat gewoon door |
+| nog niets geleerd (eerste uren) | plant zoals vóór 5.5.0 |
+
+Waarden uit de Tuya-integratie worden niet gebruikt.
+
+**Instellen:** Configureren → **Heat pump** → *Devices*:
+
+| veld | voorbeeld (ESPHome *wp-tuyapoort*, apparaat *Warmtepomp*) |
+|---|---|
+| Weather forecast | `weather.forecast_home` (Met.no) of Buienradar |
+| Heat pump power input | `sensor.warmtepomp_44_power_input` (W), of de CT-klem van de warmtepompgroep |
+| Heat pump heat output | `sensor.warmtepomp_43_heat_output` (kW, optioneel, voor COP en warmtevraag) |
+| Outdoor temperature | `sensor.warmtepomp_03_ambient_temperature` (leeg = temperatuur van de weer-entiteit) |
+
+Zodra je de vermogenssensor voor het eerst instelt, begint het huisprofiel opnieuw met leren (de eerste metingen tellen zwaar, dus binnen een dag is het weer bruikbaar). Het warmtepompmodel heeft ongeveer 3 uur per temperatuurvak nodig; na een paar dagen met wisselend weer is het bruikbaar.
+
+**Nieuwe sensor *Heat pump expected energy*:** verwacht warmtepompverbruik (kWh) tot het eind van de bekende prijzen. Attributen: per dag, de gebruikte bron, de voorspelde temperaturen, het geleerde verbruik per temperatuur, de COP per temperatuur, de extra kWh per graad kouder en de huidige ontlaadreserve.
+
+> **Tip rendement:** 95 % laden × 95 % ontladen = 90 % rondrit. Voor Solis met Dyness is 92 % × 92 % (ongeveer 85 %) realistischer. Aanpassen via Configureren → Settings → Battery.
+
+### Volgende stap: de warmtepomp meeplannen (gepland voor 5.6.0)
+
+De warmtepomp gaat dan samen met de accu gepland worden: in goedkope of zonnige uren iets voorverwarmen, in dure uren iets uitstellen, binnen een comfortband. De rekenlogica (`warmte.py`) heeft geen Home Assistant en geen entity-namen, zodat dezelfde module ook naar de Deye-integratie en naar andere warmtepompen kan. Bij het instellen koppel je alleen rollen aan entities: aan/uit, weersafhankelijke regeling aan/uit, setpoint, delta of stooklijn, vermogen, warmte en buitentemperatuur.
+
+**Veiligheid: *Bediening toestaan* staat alleen aan als er echt geschakeld wordt.** De ESPHome-schakelaar *Bediening toestaan* blijft normaal uit. Zo gaat de planner te werk:
+
+1. **Controleberekening:** elk kwartier vergelijkt de planner de gewenste stand met de werkelijke stand van de warmtepomp (teruggelezen uit ESPHome). Alleen als ze verschillen, én de minimale looptijd/stilstand en het maximum aantal schakelacties per dag dat toelaten, én de gewenste waarde binnen de ingestelde grenzen valt, gaat hij verder.
+2. **Openen:** *Bediening toestaan* aan, korte wachttijd, dan precies één schrijfactie (bijv. stooklijn of setpoint).
+3. **Terugcontrole:** de planner leest de nieuwe waarde terug. Klopt die niet, dan nog één poging; mislukt dat ook, dan zet hij de sturing uit en stuurt een melding.
+4. **Sluiten:** *Bediening toestaan* direct weer uit, ook als er iets misging (in een `finally`).
+5. **Waakhond:** staat *Bediening toestaan* langer dan 2 minuten aan zonder schrijfactie van de planner, dan zet de planner hem uit. Na een herstart van Home Assistant zet de planner hem altijd eerst uit (ESPHome start zelf ook al met *uit*).
+
+Elke schrijfactie komt in `laatste_schrijfacties` en in het logboek, zodat je kunt nalezen wat er wanneer gebeurde.
+
 ## Saldering
 
 - **Automatisch** (standaard): t/m 31-12-2026 is terugleveren evenveel waard als de afnameprijs van dat kwartier, vanaf 1-1-2027 marktprijs + opslag (€ 0,0182). Dit wordt per kwartier bepaald, dus ook de jaarwissel gaat goed.
@@ -286,6 +337,13 @@ logger:
 ```
 
 ## Versiegeschiedenis
+
+### 5.5.0
+- Nieuw: warmtepompverbruik voorspellen op basis van de weersvoorspelling. Het verbruik wordt gesplitst in huis (lerend uurprofiel) en warmtepomp (zelflerend model per buitentemperatuur, met dagpatroon, COP en warmtevraag per graad). Nieuwe velden onder Configureren → Heat pump: *Weather forecast*, *Heat pump power input*, *Heat pump heat output*. Werkt met de ESPHome-warmtepomp; geen Tuya-waarden.
+- Nieuw: *Keep a reserve when discharging to the grid* (standaard aan) en *Minimum price advantage for discharging to the grid* (€ 0,02). Voorkomt een lege accu na de piek gevolgd door inkopen op dure avond- en ochtenduren.
+- Nieuwe sensor *Heat pump expected energy*. In het plan: `wp_verwacht_kwh` en `ontlaad_reserve_kwh`.
+- Terugval als een bron wegvalt: huidige temperatuur, daarna het geleerde gemiddelde per uur.
+- Ontwerp voor 5.6.0 vastgelegd: de warmtepomp meeplannen, met *Bediening toestaan* alleen aan op het moment van schakelen.
 
 ### 5.4.1
 - Eigen icoon en logo (map `brand/`), die Home Assistant (recente versies) toont bij Apparaten & diensten. Het icoon staat ook bovenaan deze README.
