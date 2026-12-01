@@ -154,13 +154,14 @@ views:
         column_span: 3
         cards:
           - type: heading
-            heading: Plan – prices and planned SOC
+            heading: Plan – last 24 h and next 24 h
             icon: mdi:chart-timeline-variant
+          # 48 uur met "nu" in het midden: links wat er gebeurd is (gemeten), rechts het plan
           - type: custom:apexcharts-card
-            graph_span: 36h
+            graph_span: 48h
             span:
               start: hour
-              offset: -1h
+              offset: -24h
             now:
               show: true
               label: now
@@ -184,6 +185,14 @@ views:
                 apex_config:
                   title: {text: "SOC %"}
             series:
+              - entity: sensor.frank_current_price
+                name: Import price (past)
+                type: column
+                yaxis_id: price
+                color: "#616161"
+                group_by:
+                  func: last
+                  duration: 15min
               - entity: sensor.batterij_planner_modus
                 name: Import price
                 type: column
@@ -220,6 +229,15 @@ views:
                 stroke_width: 3
                 data_generator: |
                   return (entity.attributes.slots || []).map(s => [s[0] + 900000, s[2]]);
+              - entity: sensor.pv_omvormer_battery_soc
+                name: Actual SOC
+                type: line
+                yaxis_id: soc
+                color: "#00acc1"
+                stroke_width: 2
+                group_by:
+                  func: last
+                  duration: 15min
 
       - type: grid
         column_span: 2
@@ -355,12 +373,13 @@ views:
         column_span: 3
         cards:
           - type: heading
-            heading: Prices today and tomorrow
+            heading: Prices – last 24 h and next 24 h
             icon: mdi:chart-bar
           - type: custom:apexcharts-card
             graph_span: 48h
             span:
-              start: day
+              start: hour
+              offset: -24h
             now:
               show: true
               label: now
@@ -376,6 +395,18 @@ views:
               yaxis:
                 decimalsInFloat: 2
             series:
+              # verleden: uit de geschiedenis van de actuele prijs
+              - entity: sensor.frank_current_price
+                name: Price (past)
+                type: column
+                color_threshold:
+                  - {value: 0, color: "#2e7d32"}
+                  - {value: 0.20, color: "#ef6c00"}
+                  - {value: 0.30, color: "#c62828"}
+                group_by:
+                  func: last
+                  duration: 15min
+              # nu en later: prijzen van vandaag en morgen
               - entity: sensor.frank_prices_today
                 name: Price
                 type: column
@@ -386,7 +417,9 @@ views:
                 data_generator: |
                   const t = (entity.attributes.prices || []);
                   const m = (hass.states['sensor.frank_prices_tomorrow']?.attributes?.prices || []);
-                  return t.concat(m).map(r => [new Date(r.from).getTime(), Number(r.total_price_eur_kwh)]);
+                  const nu = Date.now() - 900000;
+                  return t.concat(m).map(r => [new Date(r.from).getTime(), Number(r.total_price_eur_kwh)])
+                    .filter(p => p[0] >= nu);
 
   # ---------------------------------------------------------------- INVERTER
   - title: Inverter
