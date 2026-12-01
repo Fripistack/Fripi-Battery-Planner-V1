@@ -2,7 +2,7 @@
 
 # Batterij Planner voor Home Assistant
 
-**Versie: 5.5.0** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
+**Versie: 5.5.1** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
 
 [![Openen in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Fripistack&repository=Fripi-Battery-Planner-V1&category=integration)
 [![Integratie toevoegen](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=batterij_planner)
@@ -305,7 +305,7 @@ In [`dashboard/battery_planner_dashboard.yaml`](dashboard/battery_planner_dashbo
 
 | tabblad | inhoud |
 |---|---|
-| **Overview** | huidige modus, volgende actie, SOC en doel-SOC, verwachte besparing, schakelaar *Control inverter* en knop *Recalculate plan*; vermogens nu (zon, huis, accu, net) en de actuele afname- en terugleverprijs; grafiek met prijzen per kwartier, gekleurd per geplande actie (laden, ontladen, vasthouden), plus de geplande SOC; tabel met de geplande blokken; plandetails (kosten met en zonder plan, verwachte zon en verbruik, laatste opdrachten naar de omvormer) |
+| **Overview** | huidige modus, volgende actie, SOC en doel-SOC, verwachte besparing, schakelaar *Control inverter* en knop *Recalculate plan*; vermogens nu (zon, huis, accu, net) en de actuele afname- en terugleverprijs; grafiek over 48 uur met *nu* in het midden: links de gemeten prijzen en de werkelijke SOC, rechts de prijzen per kwartier gekleurd per geplande actie (laden, ontladen, vasthouden) plus de geplande SOC; tabel met de geplande blokken; plandetails (kosten met en zonder plan, verwachte zon en verbruik, laatste opdrachten naar de omvormer) |
 | **Frank prices** | actuele prijzen; *optimal cheap* en *optimal expensive period* (aan/uit, sinds wanneer en het tijdvak); goedkoopste en duurste kwartier van vandaag en morgen; gemiddelde prijs; staafgrafiek van vandaag en morgen |
 | **Inverter** | informatielijsten (geen grafieken): status, omvormertemperatuur, Storage Mode, netladen, netspanning en -frequentie, alarmcode; accu: SOC, SOH, temperatuur (BMS), spanning, stroom, vermogen, BMS-laad-/ontlaadlimieten, overdischarge- en force-charge-SOC; PV-strings; de Time-Charging-instellingen die de planner schrijft; energie vandaag |
 
@@ -337,6 +337,9 @@ logger:
 ```
 
 ## Versiegeschiedenis
+
+### 5.5.1
+- Dashboard: de plangrafiek en de prijsgrafiek tonen nu 48 uur met *nu* in het midden: de afgelopen 24 uur (gemeten prijs en werkelijke SOC uit de geschiedenis) en de komende 24 uur (plan). Nieuwe lijn *Actual SOC* naast *Planned SOC*.
 
 ### 5.5.0
 - Nieuw: warmtepompverbruik voorspellen op basis van de weersvoorspelling. Het verbruik wordt gesplitst in huis (lerend uurprofiel) en warmtepomp (zelflerend model per buitentemperatuur, met dagpatroon, COP en warmtevraag per graad). Nieuwe velden onder Configureren → Heat pump: *Weather forecast*, *Heat pump power input*, *Heat pump heat output*. Werkt met de ESPHome-warmtepomp; geen Tuya-waarden.
