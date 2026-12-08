@@ -7,7 +7,7 @@ sys.path.insert(0, _os.path.join(_HIER, "..", "custom_components"))
 sys.path.insert(0, _HIER)
 from helpers import price_day, TZ
 from batterij_planner import optimizer
-from batterij_planner.warmtepomp import WpInstellingen, thermostaat_doel, BOOST, VERLAAGD, NORMAAL
+from batterij_planner.wp_plan import PlanInstellingen as WpInstellingen, PlanResultaat, thermostaat_doel, VOORVERWARMEN as BOOST, UITSTELLEN as VERLAAGD, NORMAAL
 
 
 # ---------------------------------------------------------------- vermogensstappen
@@ -60,13 +60,14 @@ from batterij_planner.coordinator import BatterijPlannerCoordinator
 from batterij_planner.const import STANDAARD_INSTELLINGEN
 
 T6 = "climate.thermostaat_t6_thermostat"
-GOEDKOOP = [0.05] + [0.10] * 40 + [0.30] * 55
-DUUR = [0.30] + [0.10] * 40 + [0.05] * 55
-GEMIDDELD = [0.10] + [0.05] * 30 + [0.10] * 20 + [0.30] * 45
+GOEDKOOP, DUUR, GEMIDDELD = BOOST, VERLAAGD, NORMAAL
+C = [None]
 
 
-def res(prijzen):
-    return {"slots": [[0, "Z", 50, p, p, 0, 0, 0] for p in prijzen]}
+def res(stand):
+    """Sinds 5.6.0 komt de stand uit het warmtepompplan."""
+    C[0].wp_plan = PlanResultaat([stand], [0.0])
+    return {"slots": [[0, "Z", 50, 0.1, 0.1, 0, 0, 0]]}
 
 
 def t6_state(hass, temp, actie="idle"):
@@ -82,11 +83,12 @@ async def main():
     opts = dict(STANDAARD_INSTELLINGEN)
     entry = ConfigEntry({"soc_entity": "sensor.soc", "wp_thermostaat_entity": T6}, opts)
     c = BatterijPlannerCoordinator(hass, entry)
+    C[0] = c
     calls = hass.services.calls
 
     # schakelaar uit: alleen advies
     uit = await c._warmtepomp(nu, res(GOEDKOOP))
-    assert uit["doel"] is None and uit["thermostaat"]["doel"] == 20.5, uit
+    assert uit.get("doel") is None and uit["thermostaat"]["doel"] == 20.5, uit
     assert calls == []
 
     # aan + goedkoop -> 20,5
@@ -133,6 +135,7 @@ async def main():
 
     # herstart terwijl verschoven: basis/geschreven komen terug uit de schakelaar
     c2 = BatterijPlannerCoordinator(hass, entry)
+    C[0] = c2
     c2.t6_basis, c2.t6_geschreven, c2.t6_actief = 21.0, 21.5, True
     t6_state(hass, 21.5)
     await c2._warmtepomp(nu, res(GEMIDDELD))

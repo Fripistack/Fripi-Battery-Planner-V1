@@ -205,63 +205,35 @@
         }
       },
       "warmtepomp": {
-        "title": "Heat pump (buffer tank and room thermostat)",
-        "description": "Optional. Shifts heating to cheap and sunny hours in two independent ways, each with its own switch on the Battery Planner device:\n• **Control heat pump** – raises/lowers the buffer tank setpoint. Note: with weather compensation switched on in the heat pump, it calculates its own target and ignores this setpoint.\n• **Control thermostat** – shifts the room thermostat (Resideo T6) setpoint a little: higher during cheap or sunny quarters (pre-heating the house), lower during expensive quarters. This also works with weather compensation on.\nNothing is written while a switch is off; the sensors **Heat pump target temperature** and **Thermostat target temperature** only show what the planner would do. Leave the buffer tank setpoint empty to use only the thermostat.",
+        "title": "Heat pump planning (setpoint 50) and room thermostat",
+        "description": "Optional. The planner plans the heat pump together with the battery by shifting the heat pump setpoint (base of the heating curve, ESPHome '50 Setpoint heating') relative to the value you set yourself:\n• **Pre-heat** – base + a few K in the cheapest quarters just before an expensive block, or with solar surplus and a full home battery.\n• **Postpone** – base − several K (the heat pump then does not start) during the most expensive block, at most the maximum duration, never below the frost limit.\nThe room temperature (from the room thermostat) always stays within the comfort band; outside it the planner returns to the base.\nNothing is written while the switch **Plan heat pump** is off: the sensor **Heat pump setpoint (planner)** only shows what it would do (look-only mode). Every write follows a safe routine: 'Allow control' on → one write → read back → 'Allow control' off. Changing setpoint 50 by hand makes it the new base.",
         "sections": {
           "apparaten": {
             "name": "Devices",
-            "description": "Entities of the heat pump (Tuya) and the room thermostat.",
+            "description": "Entities of the heat pump (ESPHome), the room thermostat and the forecast.",
             "data": {
-              "wp_setpoint_entity": "Buffer tank setpoint (optional)",
+              "wp_setpoint_entity": "Heat pump setpoint (optional)",
               "wp_buffer_temp_entity": "Buffer tank temperature (optional)",
               "wp_buiten_temp_entity": "Outdoor temperature (optional)",
               "wp_thermostaat_entity": "Room thermostat (optional)",
               "wp_pv_vermogen_entity": "Solar power (optional)",
               "weer_entity": "Weather forecast (optional)",
               "wp_vermogen_entity": "Heat pump power input (optional)",
-              "wp_warmte_entity": "Heat pump heat output (optional)"
+              "wp_warmte_entity": "Heat pump heat output (optional)",
+              "wp_bediening_entity": "Allow control switch (optional)",
+              "wp_terugval_entity": "Fallback setpoint (optional)"
             },
             "data_description": {
-              "wp_setpoint_entity": "The entity that sets the target temperature of the buffer tank (Tuya Local or Tuya): a climate, water_heater or number entity. The planner writes the target temperature here.",
-              "wp_buffer_temp_entity": "Actual buffer tank temperature. Only shown for information on the dashboard.",
+              "wp_setpoint_entity": "ESPHome '50 Setpoint heating' (number). This is the base of the heat pump's heating curve: +1 K here means about 1 K warmer water at any outdoor temperature. The planner only shifts it relative to your own value.",
               "wp_buiten_temp_entity": "Measured outdoor temperature (for example ESPHome '03 Ambient temperature'). Used to learn the heat pump consumption per temperature and for the heating curve. Empty: the current temperature of the weather entity is used.",
-              "wp_thermostaat_entity": "Resideo/Honeywell T6 climate entity. Used for heat demand (hvac_action 'heating' → circulation pump on: the buffer setpoint is then not lowered during expensive hours) and, with **Control thermostat** switched on, its setpoint is shifted.",
+              "wp_thermostaat_entity": "Resideo/Honeywell T6 climate entity. Its room temperature and setpoint define the comfort band. With **Control thermostat** switched on (and heat pump planning off) its setpoint is shifted instead.",
               "wp_pv_vermogen_entity": "Solar power in W (Solis Modbus: Total PV Power). Solar surplus = solar power − household load power.",
               "weer_entity": "Weather entity with an hourly forecast (for example Met.no weather.forecast_home or Buienradar). The planner uses the forecast outdoor temperature to predict the heat pump consumption per quarter.",
               "wp_vermogen_entity": "Electrical power of the heat pump in W or kW (for example ESPHome '44 Power input' or a CT clamp). With this sensor the planner learns how much the heat pump uses at each outdoor temperature, and the household profile is learned without the heat pump.",
-              "wp_warmte_entity": "Heat output in W or kW (for example ESPHome '43 Heat output'). Optional: only used to show the learned COP and heat demand per degree."
-            }
-          },
-          "regeling": {
-            "name": "Control",
-            "description": "How far and when the buffer tank setpoint is shifted. K (kelvin) is a temperature difference: +3 K means 3 °C higher than the normal setpoint.",
-            "data": {
-              "wp_basis_temp": "Normal setpoint",
-              "wp_verhoging": "Raise when cheap or sunny (K = °C difference)",
-              "wp_verlaging": "Lower when expensive (K = °C difference)",
-              "wp_min_temp": "Minimum setpoint",
-              "wp_max_temp": "Maximum setpoint",
-              "wp_goedkoop_aandeel": "Cheap = cheapest share of the next 24 h",
-              "wp_duur_aandeel": "Expensive = most expensive share of the next 24 h",
-              "wp_stooklijn": "Heating curve",
-              "wp_pv_overschot_w": "Solar surplus for raising",
-              "wp_pv_min_soc": "Only use solar surplus above home battery SOC",
-              "wp_niet_verlagen_bij_vraag": "Don't lower during heat demand",
-              "wp_min_minuten": "Minimum time between changes"
-            },
-            "data_description": {
-              "wp_basis_temp": "Buffer tank setpoint at average prices – use the temperature the heat pump runs at now (e.g. 25 °C for low-temperature floor heating). With a heating curve this is the value at 15 °C outdoors.",
-              "wp_verhoging": "Degrees added to the normal setpoint during cheap quarters or solar surplus (normal 25 °C + 3 K = 28 °C). The buffer and the house store the extra heat. Every extra degree costs roughly 2–3 % heat pump efficiency (COP), so keep this modest.",
-              "wp_verlaging": "Degrees subtracted from the normal setpoint during expensive quarters (normal 25 °C − 3 K = 22 °C), so the heat pump pauses and the buffer and house use stored heat.",
-              "wp_min_temp": "The setpoint never goes below this (comfort limit). Make sure the radiators/floor heating still get warm enough at this temperature.",
-              "wp_max_temp": "The setpoint never goes above this (heat pump and system limit).",
-              "wp_goedkoop_aandeel": "A quarter counts as cheap when its price is among this share of the cheapest quarters of the next 24 hours (based on the Frank prices also used for the battery).",
-              "wp_duur_aandeel": "A quarter counts as expensive when its price is among this share of the most expensive quarters of the next 24 hours.",
-              "wp_stooklijn": "Optional weather compensation: Kelvin added to the normal setpoint per °C the outdoor temperature is below 15 °C. 0 = off (use the heat pump's own curve).",
-              "wp_pv_overschot_w": "Raise the setpoint when solar power minus house consumption is at least this many watts.",
-              "wp_pv_min_soc": "Solar surplus is only used for the heat pump once the home battery is at least this full, so the battery is filled first.",
-              "wp_niet_verlagen_bij_vraag": "When on, the setpoint is not lowered while the room thermostat is calling for heat, to protect comfort.",
-              "wp_min_minuten": "Minimum time between two setpoint changes, to avoid short cycling of the heat pump and too many Tuya cloud commands."
+              "wp_warmte_entity": "Heat output in W or kW (for example ESPHome '43 Heat output'). Optional: only used to show the learned COP and heat demand per degree.",
+              "wp_bediening_entity": "ESPHome switch 'Allow control'. The planner switches it on only for the moment of writing and always off again afterwards; if it stays on for more than 2 minutes the planner switches it off (watchdog). Empty: writes directly (for heat pumps without such a switch).",
+              "wp_terugval_entity": "ESPHome v0.12 number '58 Fallback setpoint'. The planner keeps it equal to your base; if Home Assistant is gone for 10 minutes the ESP itself puts setpoint 50 back to this value.",
+              "wp_buffer_temp_entity": "Actual buffer tank (water) temperature. Only shown for information."
             }
           },
           "thermostaat": {
@@ -271,13 +243,47 @@
               "wp_t6_verhoging": "Pre-heat when cheap or sunny (K)",
               "wp_t6_verlaging": "Lower when expensive (K)",
               "wp_t6_min_temp": "Never lower below",
-              "wp_t6_max_temp": "Never raise above"
+              "wp_t6_max_temp": "Never raise above",
+              "wp_min_minuten": "Minimum time between thermostat changes"
             },
             "data_description": {
               "wp_t6_verhoging": "Degrees added to the room setpoint during cheap quarters or solar surplus (same rules as for the buffer tank). The house stores this heat; 0.5–1 K is usually unnoticeable.",
               "wp_t6_verlaging": "Degrees subtracted from the room setpoint during expensive quarters. Applied even when the thermostat is calling for heat.",
               "wp_t6_min_temp": "Lowering never goes below this room temperature.",
-              "wp_t6_max_temp": "Pre-heating never goes above this room temperature."
+              "wp_t6_max_temp": "Pre-heating never goes above this room temperature.",
+              "wp_min_minuten": "Minimum time between two thermostat setpoint changes."
+            }
+          },
+          "plannen": {
+            "name": "Planning",
+            "description": "How far and how long the setpoint is shifted. K (kelvin) is a temperature difference.",
+            "data": {
+              "wp_voorverwarm_k": "Pre-heat: raise setpoint by",
+              "wp_uitstel_k": "Postpone: lower setpoint by",
+              "wp_max_uitstel_min": "Maximum postpone duration",
+              "wp_voorverwarm_uren": "Pre-heat window before a postponed block",
+              "wp_comfortband": "Comfort band around the room setpoint",
+              "wp_vorstgrens": "Frost limit (never postpone below)",
+              "wp_min_voordeel": "Minimum gain per shifted kWh",
+              "wp_max_blokken_per_dag": "Maximum postponed blocks per day",
+              "wp_pv_overschot_w": "Solar surplus for pre-heating",
+              "wp_pv_min_soc": "Only use solar surplus above home battery SOC",
+              "wp_min_tussen_min": "Minimum time between writes",
+              "wp_max_schrijf_per_dag": "Maximum writes per day"
+            },
+            "data_description": {
+              "wp_voorverwarm_k": "Setpoint = base + this value while pre-heating. Every extra K costs about 2.5 % efficiency (COP); the planner includes that.",
+              "wp_uitstel_k": "Setpoint = base − this value while postponing. With Temp.diff.Heating 4 K, 5 K lower means the heat pump does not start.",
+              "wp_max_uitstel_min": "A postponed block never lasts longer than this. Longer pauses cool down the floor and make the restart run at high power with a worse COP.",
+              "wp_voorverwarm_uren": "The planner pre-heats in the cheapest quarters within this many hours before a postponed block.",
+              "wp_comfortband": "Pre-heating stops when the room is this much above the thermostat setpoint; postponing stops when it is this much below.",
+              "wp_vorstgrens": "Below this outdoor temperature the heat pump is never postponed.",
+              "wp_min_voordeel": "A postponed block is only planned when it saves at least this much per shifted kWh, after the COP loss of pre-heating.",
+              "wp_max_blokken_per_dag": "0 = never postpone (only pre-heat with solar surplus).",
+              "wp_pv_overschot_w": "Also pre-heat when solar power minus house consumption is at least this many watts.",
+              "wp_pv_min_soc": "Solar surplus is only used for the heat pump once the home battery is at least this full.",
+              "wp_min_tussen_min": "Minimum time between two setpoint changes (returning to the base is always allowed). Protects against short cycling.",
+              "wp_max_schrijf_per_dag": "After this many writes in one day the planner stays at the base until midnight."
             }
           }
         }
@@ -288,7 +294,6 @@
       "geen_getal": "This sensor does not have a numeric value. Choose the Battery SOC sensor (%).",
       "geen_prijzen": "This sensor has no 'prices' attribute. Choose the Frank Quarter Prices sensor for today's prices (e.g. sensor.frank_prices_today), not the current-price sensor.",
       "soc_bereik": "Minimum SOC must be lower than maximum SOC.",
-      "wp_bereik": "Minimum setpoint must be lower than maximum setpoint.",
       "t6_bereik": "Thermostat minimum must be lower than thermostat maximum."
     }
   },
@@ -325,7 +330,7 @@
         "name": "Learned consumption last quarter"
       },
       "wp_doel": {
-        "name": "Heat pump target temperature"
+        "name": "Heat pump setpoint (planner)"
       },
       "t6_doel": {
         "name": "Thermostat target temperature"
@@ -342,7 +347,7 @@
         "name": "Control inverter"
       },
       "wp_sturing": {
-        "name": "Control heat pump"
+        "name": "Plan heat pump"
       },
       "t6_sturing": {
         "name": "Control thermostat"

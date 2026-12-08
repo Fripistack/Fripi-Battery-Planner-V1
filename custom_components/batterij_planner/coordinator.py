@@ -17,13 +17,17 @@ from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import optimizer, warmte, warmtepomp
+from . import optimizer, warmte, wp_plan, wp_schrijver
 from .const import (
     CONF_WEER,
     CONF_WP_VERMOGEN,
     CONF_WP_WARMTE,
+    CONF_WP_BEDIENING,
     CONF_WP_BUFFER,
     CONF_WP_BUITEN,
+    CONF_WP_MAX_SCHRIJF,
+    CONF_WP_MIN_TUSSEN,
+    CONF_WP_TERUGVAL,
     CONF_WP_MIN_MINUTEN,
     CONF_WP_PV,
     CONF_WP_SETPOINT,
@@ -95,8 +99,16 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.conf: dict[str, Any] = {**STANDAARD_INSTELLINGEN, **entry.data, **entry.options}
         self.actief = False
         self.wp_actief = False
-        self._wp_laatste_schrijf: datetime | None = None
         self.wp_laatste_actie: str | None = None
+        # warmtepomp meeplannen (5.6.0): toestand wordt bewaard over herstarts
+        self.wp: dict[str, Any] = {"basis": None, "geschreven": None, "handmatig": None, "stand": None,
+                                   "stand_sinds": None, "laatste_schrijf": None, "teller": {"datum": None, "n": 0},
+                                   "log": [], "vast": []}
+        self.wp_plan: wp_plan.PlanResultaat | None = None
+        self._wp_store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.wp_sturing")
+        self._wp_bezig = False
+        self._bediening_aan_sinds: datetime | None = None
+        self._wp_waakhond_gezien = False
         # kamerthermostaat: basis = setpoint van gebruiker/programma,
         # geschreven = wat de planner zelf heeft gezet (None = niet verschoven)
         self.t6_actief = False
@@ -135,6 +147,7 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.profiel.herstart_leren()
             self._profiel_gesplitst = True
             await self._warmte_bewaar()
+        await self._wp_state_laden()
         opgeslagen = await self._modus_store.async_load() or {}
         if opgeslagen.get("modus") in optimizer.GEBRUIKSMODI:
             self.gebruiksmodus = opgeslagen["modus"]
@@ -170,6 +183,10 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._unsubs.clear()
         await self.profiel.async_save()
         await self._warmte_bewaar()
+        e = self.conf.get(CONF_WP_BEDIENING)
+        st = self.hass.states.get(e) if e else None
+        if st is not None and st.state == "on":
+            await self._bediening_uit(dt_util.now(), "integration stopped")
 
     async def _warmte_bewaar(self) -> None:
         await self._warmte_store.async_save(
@@ -389,6 +406,7 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         wp_w, wp_bron = self._wp_verwachting([s.start for s in slots] + na_horizon)
         wp_slots, wp_na = wp_w[: len(slots)], wp_w[len(slots):]
         optimizer.zet_wp_verbruik(slots, wp_slots)
+        self._wp_plan_bereken(slots, nu)
         # verwacht verbruik in de 6 uur na het eind van de horizon (wat de accu dan nog moet leveren)
         inst.reserve_na_horizon_kwh = sum(
             (per_dag[t.weekday()][t.hour] + (wp_na[h] or 0.0)) / 1000.0 for h, t in enumerate(na_horizon)
@@ -587,14 +605,14 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except HomeAssistantError as err:
             _LOGGER.error("Batterij Planner: melding versturen mislukt: %s", err)
 
-    # ------------------------------------------------------------------ warmtepomp
-    def _wp_instellingen(self) -> warmtepomp.WpInstellingen:
-        namen = {f.name for f in fields(warmtepomp.WpInstellingen)}
+    # ------------------------------------------------------------------ warmtepomp (5.6.0)
+    def _wp_instellingen(self) -> wp_plan.PlanInstellingen:
+        namen = {f.name for f in fields(wp_plan.PlanInstellingen)}
         waarden: dict[str, Any] = {}
         for k, v in self.conf.items():
             if k.startswith("wp_") and k[3:] in namen and v is not None:
-                waarden[k[3:]] = bool(v) if k == "wp_niet_verlagen_bij_vraag" else float(v)
-        return warmtepomp.WpInstellingen(**waarden)
+                waarden[k[3:]] = int(float(v)) if k == "wp_max_blokken_per_dag" else float(v)
+        return wp_plan.PlanInstellingen(**waarden)
 
     def _wp_huidig_setpoint(self, entity_id: str) -> float | None:
         st = self.hass.states.get(entity_id)
@@ -618,85 +636,313 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "number", "set_value", {"entity_id": entity_id, "value": temp}, blocking=True
             )
 
+    async def _wp_state_laden(self) -> None:
+        d = await self._wp_store.async_load() or {}
+        w = self.wp
+        for k in ("basis", "geschreven", "handmatig", "stand", "laatste_schrijf", "stand_sinds", "geblokkeerd_tot"):
+            if k in d:
+                w[k] = d[k]
+        w["teller"] = d.get("teller") or {"datum": None, "n": 0}
+        w["log"] = list(d.get("log") or [])[-20:]
+        w["vast"] = list(d.get("vast") or [])
+        if self.t6_basis is None and d.get("t6_basis") is not None:
+            self.t6_basis = d.get("t6_basis")
+            self.t6_geschreven = d.get("t6_geschreven")
+
+    def _wp_bewaar(self) -> None:
+        data = {**self.wp, "t6_basis": self.t6_basis, "t6_geschreven": self.t6_geschreven}
+        self._wp_store.async_delay_save(lambda: data, 5)
+
+    @staticmethod
+    def _tijd(waarde: Any) -> datetime | None:
+        if not waarde:
+            return None
+        t = dt_util.parse_datetime(str(waarde))
+        return dt_util.as_local(t) if t else None
+
+    def _wp_vast(self) -> list[wp_plan.Blok]:
+        uit = []
+        for b in self.wp.get("vast") or []:
+            try:
+                uit.append(wp_plan.Blok(*(self._tijd(b[k]) for k in ("voor_start", "voor_eind", "uit_start", "uit_eind"))))
+            except (KeyError, TypeError):
+                continue
+        return [b for b in uit if None not in (b.voor_start, b.voor_eind, b.uit_start, b.uit_eind)]
+
+    def _wp_plan_bereken(self, slots: list[optimizer.Slot], nu: datetime) -> None:
+        """Warmtepompplan over de prijshorizon; met meeplannen aan ook het verbruik verschuiven."""
+        self.wp_plan = None
+        if not self.conf.get(CONF_WP_SETPOINT) or not any(s.wp > 0 for s in slots):
+            return
+        inst = self._wp_instellingen()
+        nu_temp = self._buiten_temp()
+        kw = []
+        for s in slots:
+            t = warmte.temp_op(self._forecast, s.start) if self._forecast else None
+            kw.append(wp_plan.Kwartier(s.start, s.afname, s.wp, nu_temp if t is None else t))
+        vast = [b for b in self._wp_vast() if b.uit_eind > nu]
+        self.wp_plan = wp_plan.plan(kw, inst, vast)
+        if self.wp_actief:
+            for s, nieuw in zip(slots, self.wp_plan.wp_kwh):
+                s.verbruik += nieuw - s.wp
+                s.wp = nieuw
+
     async def _warmtepomp(self, nu: datetime, res: dict[str, Any]) -> dict[str, Any] | None:
         setpoint_e = self.conf.get(CONF_WP_SETPOINT)
         t6_e = self.conf.get(CONF_WP_THERMOSTAAT)
         if not setpoint_e and not t6_e:
             return None
         inst = self._wp_instellingen()
-        slots = res.get("slots") or []
-        prijzen = [s[3] for s in slots[:96]]
-        huidige_prijs = prijzen[0] if prijzen else None
+        await self._wp_waakhond(nu)
 
-        buiten = _float(self.hass.states.get(self.conf.get(CONF_WP_BUITEN) or ""))
+        buiten = self._buiten_temp()
         pv = _float(self.hass.states.get(self.conf.get(CONF_WP_PV) or ""))
         verbruik = _float(self.hass.states.get(self.conf.get(CONF_VERBRUIK) or ""))
         overschot = (pv - verbruik) if pv is not None and verbruik is not None else None
         soc = _float(self.hass.states.get(self.conf.get(CONF_SOC) or ""))
         thermostaat = self.hass.states.get(t6_e or "")
-        vraag = None
-        if thermostaat is not None:
-            vraag = thermostaat.attributes.get("hvac_action") == "heating"
+        kamer = _float_attr(thermostaat, "current_temperature")
+        kamer_doel = self.t6_basis if self.t6_basis is not None else _float_attr(thermostaat, "temperature")
 
-        besluit = warmtepomp.bepaal(inst, huidige_prijs, prijzen, buiten, overschot, soc, vraag)
-        huidig = self._wp_huidig_setpoint(setpoint_e) if setpoint_e else None
-        uit = {
-            "doel": besluit.doel if setpoint_e else None,
-            "stand": besluit.stand,
-            "reden": besluit.reden,
-            "basis": round(besluit.basis, 1),
-            "prijs_rang": None if besluit.prijs_rang is None else round(besluit.prijs_rang, 2),
-            "huidig_setpoint": huidig,
-            "buffer_temp": _float(self.hass.states.get(self.conf.get(CONF_WP_BUFFER) or "")),
+        plan = self.wp_plan
+        gepland = plan.standen[0] if plan and plan.standen else wp_plan.NORMAAL
+        sinds = self._tijd(self.wp.get("stand_sinds"))
+        uitstel_min = (nu - sinds).total_seconds() / 60 if self.wp.get("stand") == wp_plan.UITSTELLEN and sinds else 0.0
+        stand, reden = wp_plan.live_stand(
+            gepland, inst, kamer=kamer, kamer_doel=kamer_doel, buiten=buiten, uitstel_minuten=uitstel_min,
+            pv_overschot_w=overschot, accu_soc=soc,
+        )
+        geblokkeerd = self._tijd(self.wp.get("geblokkeerd_tot"))
+        if gepland == wp_plan.UITSTELLEN and stand == wp_plan.NORMAAL:
+            # afgebroken (comfort, vorst of maximale duur): tot het eind van het blok niet opnieuw
+            eind = max((self._tijd(v.get("uit_eind")) for v in self.wp["vast"]), default=None) or nu + timedelta(
+                minutes=inst.max_uitstel_min
+            )
+            self.wp["vast"] = []
+            self.wp["geblokkeerd_tot"] = eind.isoformat()
+        elif geblokkeerd and nu < geblokkeerd and stand != wp_plan.NORMAAL and not self.wp["vast"]:
+            stand, reden = wp_plan.NORMAAL, f"Previous block was stopped early – normal until {geblokkeerd:%H:%M}"
+        # een blok dat begint met voorverwarmen vastleggen; afgebroken blokken loslaten
+        if plan:
+            for b in plan.blokken:
+                if b.voor_start <= nu < b.uit_eind and stand != wp_plan.NORMAAL:
+                    if all(v.get("uit_start") != b.uit_start.isoformat() for v in self.wp["vast"]):
+                        self.wp["vast"].append(b.naar_dict())
+        self.wp["vast"] = [v for v in self.wp["vast"] if (self._tijd(v.get("uit_eind")) or nu) > nu]
+        if stand != self.wp.get("stand"):
+            self.wp["stand"] = stand
+            self.wp["stand_sinds"] = nu.isoformat()
+
+        uit: dict[str, Any] = {
+            "stand": stand,
+            "gepland": gepland,
+            "reden": reden,
             "buiten_temp": buiten,
+            "kamer_temp": kamer,
+            "kamer_doel": kamer_doel,
+            "buffer_temp": _float(self.hass.states.get(self.conf.get(CONF_WP_BUFFER) or "")),
             "zon_overschot_w": None if overschot is None else round(overschot),
-            "warmtevraag": vraag,
             "sturing_actief": self.wp_actief,
+            "meekijken": not self.wp_actief,
             "laatste_actie": self.wp_laatste_actie,
+            "schrijfacties_vandaag": self._wp_teller(nu),
+            "blokken": [b.naar_dict() for b in plan.blokken] if plan else [],
+            "voordeel_plan": round(plan.voordeel, 2) if plan else None,
+            "plan": self._wp_plan_compact(res) if plan else [],
+            "log": self.wp.get("log", [])[-10:],
         }
         if setpoint_e:
-            await self._wp_buffer(nu, setpoint_e, huidig, besluit, uit)
+            await self._wp_setpoint(nu, setpoint_e, stand, inst, uit)
         if t6_e:
             try:
-                uit["thermostaat"] = await self._thermostaat(nu, t6_e, thermostaat, inst, besluit)
+                uit["thermostaat"] = await self._thermostaat(nu, t6_e, thermostaat, inst, stand)
             except Exception:  # noqa: BLE001 - thermostaat mag de rest nooit breken
                 _LOGGER.exception("Batterij Planner: fout in thermostaatsturing")
                 uit["thermostaat"] = {"fout": "Unexpected error, see the Home Assistant log"}
+        self._wp_bewaar()
         return uit
 
-    async def _wp_buffer(
-        self, nu: datetime, setpoint_e: str, huidig: float | None, besluit: warmtepomp.WpBesluit, uit: dict
+    def _wp_plan_compact(self, res: dict[str, Any]) -> list[list]:
+        """Alleen de wisselingen: [[ms, stand], ...] voor het dashboard."""
+        uit: list[list] = []
+        slots = res.get("slots") or []
+        vorige = None
+        for rij, stand in zip(slots, self.wp_plan.standen if self.wp_plan else []):
+            if stand != vorige:
+                uit.append([rij[0], stand])
+                vorige = stand
+        return uit
+
+    def _wp_teller(self, nu: datetime) -> int:
+        t = self.wp.setdefault("teller", {"datum": None, "n": 0})
+        if t.get("datum") != nu.date().isoformat():
+            t["datum"], t["n"] = nu.date().isoformat(), 0
+        return int(t.get("n") or 0)
+
+    async def _wp_setpoint(
+        self, nu: datetime, entity_id: str, stand: str, inst: wp_plan.PlanInstellingen, uit: dict
     ) -> None:
-        """Streeftemperatuur buffervat schrijven (alleen met 'Control heat pump' aan)."""
-        if not self.wp_actief or huidig is None:
+        """Setpoint 50 verschuiven t.o.v. de basis van de gebruiker (alleen met meeplannen aan)."""
+        huidig = self._wp_huidig_setpoint(entity_id)
+        uit["huidig_setpoint"] = huidig
+        if huidig is None or not (15.0 <= huidig <= 45.0):
+            uit["doel"] = None
+            uit["fout"] = f"Heat pump setpoint unreadable or out of range ({huidig})"
             return
-        if abs(huidig - besluit.doel) < 0.5:
+        w = self.wp
+        if self._wp_bezig:
+            uit["doel"] = w.get("geschreven") or w.get("basis")
+            uit["basis"] = w.get("basis")
+            uit["wacht"] = "Writing to the heat pump…"
             return
-        min_min = float(self.conf.get(CONF_WP_MIN_MINUTEN) or 0)
-        if self._wp_laatste_schrijf and (nu - self._wp_laatste_schrijf) < timedelta(minutes=min_min):
-            uit["wacht_tot"] = (self._wp_laatste_schrijf + timedelta(minutes=min_min)).isoformat()
+        # basis: het setpoint van de gebruiker. Wijkt de huidige waarde af van wat de
+        # planner schreef (of van de basis als er niets geschreven is), dan is het
+        # handmatig veranderd: dat wordt de nieuwe basis, tot de stand wisselt.
+        geschreven = w.get("geschreven")
+        if not self.wp_actief or w.get("basis") is None:
+            w["basis"], w["geschreven"] = huidig, None
+        elif geschreven is not None and abs(huidig - geschreven) >= 0.25:
+            w["basis"], w["geschreven"], w["handmatig"] = huidig, None, stand
+            self._wp_log(nu, f"Setpoint changed by hand to {huidig:g} °C – new base")
+        elif geschreven is None and abs(huidig - w["basis"]) >= 0.25:
+            w["basis"], w["handmatig"] = huidig, stand
+            self._wp_log(nu, f"Setpoint changed by hand to {huidig:g} °C – new base")
+        if w.get("handmatig") is not None and w["handmatig"] != stand:
+            w["handmatig"] = None
+
+        basis = float(w["basis"])
+        doel = wp_plan.setpoint_doel(basis, stand, inst)
+        uit["basis"] = basis
+        uit["doel"] = doel
+        await self._wp_terugval(basis)
+        if not self.wp_actief:
+            return
+        if w.get("handmatig") is not None and w.get("geschreven") is None:
+            uit["doel"] = huidig
+            uit["wacht"] = "Setpoint changed by hand – waiting for the next change of plan"
+            return
+        if abs(huidig - doel) < 0.5:
+            return
+        terug_naar_basis = abs(doel - basis) < 0.25
+        if not terug_naar_basis:
+            laatste = self._tijd(w.get("laatste_schrijf"))
+            min_tussen = timedelta(minutes=float(self.conf.get(CONF_WP_MIN_TUSSEN) or 0))
+            if laatste and nu - laatste < min_tussen:
+                uit["wacht_tot"] = (laatste + min_tussen).isoformat()
+                return
+            if self._wp_teller(nu) >= int(float(self.conf.get(CONF_WP_MAX_SCHRIJF) or 0)):
+                uit["wacht"] = "Daily write limit reached – staying at the base setpoint"
+                return
+        self._wp_bezig = True
+        self.hass.async_create_task(self._wp_schrijf_taak(entity_id, huidig, doel, basis, stand))
+
+    async def _wp_schrijf_taak(self, entity_id: str, huidig: float, doel: float, basis: float, stand: str) -> None:
+        """Het veilige schrijfritueel; loopt los van de plan-berekening (duurt tot ~50 s)."""
+        bediening = self.conf.get(CONF_WP_BEDIENING)
+
+        async def zet_bediening(aan: bool) -> None:
+            await self.hass.services.async_call(
+                "switch", "turn_on" if aan else "turn_off", {"entity_id": bediening}, blocking=True
+            )
+
+        schrijver = wp_schrijver.WpSchrijver(
+            lambda v: self._wp_schrijf(entity_id, v),
+            lambda: self._wp_huidig_setpoint(entity_id),
+            self._slaap,
+            zet_bediening if bediening else None,
+            min_waarde=15.0,
+            max_waarde=45.0,
+        )
+        nu = dt_util.now()
+        try:
+            uitkomst = await schrijver.schrijf_veilig(doel)
+        finally:
+            self._wp_bezig = False
+        w = self.wp
+        self._wp_teller(nu)
+        w["teller"]["n"] = int(w["teller"].get("n") or 0) + 1
+        w["laatste_schrijf"] = nu.isoformat()
+        if uitkomst.gelukt:
+            w["geschreven"] = None if abs(doel - basis) < 0.25 else doel
+            self.wp_laatste_actie = f"{nu:%H:%M} {huidig:g} → {doel:g} °C ({stand})"
+            self._wp_log(nu, f"{huidig:g} → {doel:g} °C ({stand}), read back {uitkomst.teruggelezen:g}")
+            _LOGGER.info("Batterij Planner warmtepomp: %s", self.wp_laatste_actie)
+        else:
+            self._wp_log(nu, f"FAILED {huidig:g} → {doel:g} °C: {uitkomst.melding}")
+            _LOGGER.error("Batterij Planner warmtepomp: %s – heat pump planning switched off", uitkomst.melding)
+            self.wp_actief = False
+            await self._meld_fout("Heat pump planning switched off", uitkomst.melding)
+        self._wp_bewaar()
+        self.async_update_listeners()
+
+    async def _slaap(self, s: float) -> None:
+        await asyncio.sleep(s)
+
+    def _wp_log(self, nu: datetime, tekst: str) -> None:
+        log = self.wp.setdefault("log", [])
+        log.append(f"{nu:%d-%m %H:%M} {tekst}")
+        del log[:-20]
+
+    async def _wp_terugval(self, basis: float) -> None:
+        """ESPHome-terugval (v0.12) gelijk houden aan de basis; dat getal zit alleen in de ESP."""
+        e = self.conf.get(CONF_WP_TERUGVAL)
+        if not e:
+            return
+        huidig = _float(self.hass.states.get(e))
+        if huidig is None or abs(huidig - basis) < 0.25:
             return
         try:
-            await self._wp_schrijf(setpoint_e, besluit.doel)
-            self._wp_laatste_schrijf = nu
-            self.wp_laatste_actie = f"{nu:%H:%M} {huidig:g} → {besluit.doel:g} °C ({besluit.stand})"
-            uit["laatste_actie"] = self.wp_laatste_actie
-            _LOGGER.info("Batterij Planner warmtepomp: %s – %s", self.wp_laatste_actie, besluit.reden)
+            await self.hass.services.async_call("number", "set_value", {"entity_id": e, "value": basis}, blocking=True)
         except (HomeAssistantError, ValueError) as err:
-            _LOGGER.error("Batterij Planner: warmtepomp-setpoint schrijven mislukt: %s", err)
+            _LOGGER.warning("Batterij Planner: terugval-setpoint niet gezet: %s", err)
+
+    async def _wp_waakhond(self, nu: datetime) -> None:
+        """'Bediening toestaan' mag alleen aan staan terwijl de planner schrijft."""
+        e = self.conf.get(CONF_WP_BEDIENING)
+        if not e or self._wp_bezig:
+            return
+        st = self.hass.states.get(e)
+        if st is None or st.state != "on":
+            self._bediening_aan_sinds = None
+            return
+        if self._bediening_aan_sinds is None:
+            self._bediening_aan_sinds = nu
+        if nu - self._bediening_aan_sinds >= timedelta(minutes=2) or not self._wp_waakhond_gezien:
+            await self._bediening_uit(nu, "watchdog")
+        self._wp_waakhond_gezien = True
+
+    async def _bediening_uit(self, nu: datetime, reden: str) -> None:
+        e = self.conf.get(CONF_WP_BEDIENING)
+        try:
+            await self.hass.services.async_call("switch", "turn_off", {"entity_id": e}, blocking=True)
+            self._wp_log(nu, f"'Allow control' switched off ({reden})")
+            _LOGGER.warning("Batterij Planner: 'Bediening toestaan' uitgezet (%s)", reden)
+        except (HomeAssistantError, ValueError) as err:
+            _LOGGER.error("Batterij Planner: 'Bediening toestaan' uitzetten mislukt: %s", err)
+        self._bediening_aan_sinds = None
+
+    async def _meld_fout(self, titel: str, tekst: str) -> None:
+        dienst = self.conf.get(CONF_NOTIFY)
+        if not dienst or dienst == GEEN_MELDING:
+            return
+        domein, _, naam = dienst.partition(".")
+        try:
+            await self.hass.services.async_call(domein or "notify", naam, {"title": f"⚠️ {titel}", "message": tekst})
+        except HomeAssistantError as err:
+            _LOGGER.error("Batterij Planner: melding versturen mislukt: %s", err)
 
     async def _thermostaat(
         self,
         nu: datetime,
         entity_id: str,
         st: State | None,
-        inst: warmtepomp.WpInstellingen,
-        besluit: warmtepomp.WpBesluit,
+        inst: wp_plan.PlanInstellingen,
+        stand: str,
     ) -> dict[str, Any]:
         """Setpoint kamerthermostaat verschuiven (alleen met 'Control thermostat' aan)."""
         huidig = self._wp_huidig_setpoint(entity_id) if st is not None else None
         uit: dict[str, Any] = {
-            "stand": besluit.prijs_stand,
+            "stand": stand,
             "huidig_setpoint": huidig,
             "kamer_temp": _float_attr(st, "current_temperature"),
             "sturing_actief": self.t6_actief,
@@ -707,23 +953,27 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return uit
         # wijkt het setpoint af van wat de planner schreef, dan heeft de gebruiker of
         # het thermostaatprogramma het veranderd: dat wordt de nieuwe basis, en de
-        # planner laat het met rust tot de prijsstand verandert
+        # planner laat het met rust tot de stand verandert
         if self.t6_geschreven is None or self.t6_basis is None:
             self.t6_basis = huidig
             self.t6_geschreven = None
         elif abs(huidig - self.t6_geschreven) >= 0.25:
             self.t6_basis = huidig
             self.t6_geschreven = None
-            self._t6_handmatig = besluit.prijs_stand
-        if self._t6_handmatig is not None and self._t6_handmatig != besluit.prijs_stand:
+            self._t6_handmatig = stand
+        if self._t6_handmatig is not None and self._t6_handmatig != stand:
             self._t6_handmatig = None
 
-        doel = warmtepomp.thermostaat_doel(inst, self.t6_basis, besluit.prijs_stand)
+        # de buffersturing is de hefboom; met meeplannen aan blijft de T6 op zijn basis
+        t6_stand = wp_plan.NORMAAL if (self.wp_actief and self.conf.get(CONF_WP_SETPOINT)) else stand
+        doel = wp_plan.thermostaat_doel(inst, self.t6_basis, t6_stand)
         uit["basis"] = self.t6_basis
         uit["doel"] = doel
+        if t6_stand != stand:
+            uit["wacht"] = "Heat pump planning is on – thermostat stays at its own setpoint"
         if self._t6_handmatig is not None and self.t6_geschreven is None:
             uit["doel"] = huidig
-            uit["wacht"] = "Setpoint changed by user or schedule – waiting for the next price change"
+            uit["wacht"] = "Setpoint changed by user or schedule – waiting for the next change of plan"
             return uit
         if not self.t6_actief or abs(huidig - doel) < 0.25:
             return uit
@@ -740,7 +990,7 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return uit
         self._t6_laatste_schrijf = nu
         self.t6_geschreven = None if abs(doel - self.t6_basis) < 0.25 else doel
-        self.t6_laatste_actie = f"{nu:%H:%M} {huidig:g} → {doel:g} °C ({besluit.prijs_stand})"
+        self.t6_laatste_actie = f"{nu:%H:%M} {huidig:g} → {doel:g} °C ({t6_stand})"
         uit["laatste_actie"] = self.t6_laatste_actie
         _LOGGER.info("Batterij Planner thermostaat: %s", self.t6_laatste_actie)
         return uit
@@ -767,19 +1017,19 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.error("Batterij Planner: thermostaat-setpoint schrijven mislukt: %s", err)
 
     async def async_wp_normaal(self) -> None:
-        """Bij uitzetten van de warmtepompsturing: terug naar de basis-streeftemperatuur."""
+        """Bij uitzetten van meeplannen: terug naar de basis van de gebruiker (veilig ritueel)."""
         setpoint_e = self.conf.get(CONF_WP_SETPOINT)
-        if not setpoint_e:
+        w = self.wp
+        basis, geschreven = w.get("basis"), w.get("geschreven")
+        w["vast"], w["handmatig"] = [], None
+        if not setpoint_e or basis is None or geschreven is None:
+            w["geschreven"] = None
             return
-        inst = self._wp_instellingen()
-        buiten = _float(self.hass.states.get(self.conf.get(CONF_WP_BUITEN) or ""))
-        basis = warmtepomp.bepaal(inst, None, [], buiten).doel
         huidig = self._wp_huidig_setpoint(setpoint_e)
-        if huidig is None or abs(huidig - basis) < 0.5:
+        # alleen terugzetten als het setpoint nog staat zoals de planner het zette
+        if huidig is None or abs(huidig - geschreven) >= 0.25 or self._wp_bezig:
+            w["geschreven"] = None
             return
-        try:
-            await self._wp_schrijf(setpoint_e, basis)
-            self._wp_laatste_schrijf = dt_util.now()
-            self.wp_laatste_actie = f"{dt_util.now():%H:%M} {huidig:g} → {basis:g} °C (control switched off)"
-        except (HomeAssistantError, ValueError) as err:
-            _LOGGER.error("Batterij Planner: warmtepomp-setpoint schrijven mislukt: %s", err)
+        self._wp_bezig = True
+        await self._wp_schrijf_taak(setpoint_e, huidig, float(basis), float(basis), "switched off")
+        w["geschreven"] = None

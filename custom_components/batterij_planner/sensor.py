@@ -209,6 +209,7 @@ class WarmtepompDoelSensor(BatterijPlannerEntity, SensorEntity):
     """Gewenste streeftemperatuur van het buffervat + waarom."""
 
     _attr_translation_key = "wp_doel"
+    _unrecorded_attributes = frozenset({"plan", "blokken", "log"})
     _attr_device_class = SensorDeviceClass.TEMPERATURE
     _attr_native_unit_of_measurement = "°C"
     _attr_icon = "mdi:heat-pump-outline"

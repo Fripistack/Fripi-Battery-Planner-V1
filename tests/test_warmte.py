@@ -166,6 +166,27 @@ async def main():
     assert "fout" not in c.data, c.data.get("fout")
     print("3e) zonder temperatuur:", c.data["wp_voorspelling"]["bron"], c.data["wp_voorspelling"]["kwh_horizon"], "kWh")
 
+    # g) 5.6.0: warmtepompplan over de horizon; met meeplannen aan verschuift het verbruik
+    hass.states.set("sensor.wp_ambient", 4.0)
+    hass.states.set(SUGGESTIES["wp_setpoint_entity"], 25.0)
+    dt_util.NOW[0] = nu
+    await c.async_refresh()
+    wpd = c.data["warmtepomp"]
+    assert c.wp_plan is not None and wpd["meekijken"] and wpd["basis"] == 25.0, wpd
+    blokken = wpd["blokken"]
+    assert blokken, "bij een avondpiek hoort een uitstelblok"
+    kwh_uit = c.data["wp_verwacht_kwh"]
+    c.wp_actief = True
+    c._slaap = lambda s: __import__("asyncio").sleep(0)
+    await c.async_refresh()
+    for _ in range(100):
+        if not c._wp_bezig:
+            break
+        await __import__("asyncio").sleep(0)
+    assert c.data["wp_verwacht_kwh"] > kwh_uit, (c.data["wp_verwacht_kwh"], kwh_uit)  # COP-verlies erbij
+    print("3g) warmtepompplan:", blokken[0], "| verwacht", kwh_uit, "->", c.data["wp_verwacht_kwh"], "kWh")
+    c.wp_actief = False
+
     # f) eerste keer met WP-sensor: profiel opnieuw leren
     Store.saved.clear()
     c2 = BatterijPlannerCoordinator(hass, entry)

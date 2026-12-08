@@ -23,6 +23,14 @@ class _Services:
             return antwoord
         s.calls.append((domain, service, dict(data)))
         e=data.get("entity_id")
+        if e and domain == "switch":
+            if getattr(s.hass, "switch_fout", False):
+                raise RuntimeError("switch niet bereikbaar")
+            old = s.hass.states.get(e)
+            s.hass.states.set(e, "on" if service == "turn_on" else "off", old.attributes if old else {})
+            return
+        if e and e in getattr(s.hass, "negeer_schrijven", set()):
+            return
         if e:
             v = data.get("time", data.get("value", data.get("option")))
             old = s.hass.states.get(e)

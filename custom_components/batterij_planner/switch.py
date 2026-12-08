@@ -51,10 +51,13 @@ class SturingSwitch(BatterijPlannerEntity, SwitchEntity, RestoreEntity):
 
 
 class WarmtepompSwitch(BatterijPlannerEntity, SwitchEntity, RestoreEntity):
-    """Uit = alleen adviseren, aan = streeftemperatuur buffervat aansturen."""
+    """Uit = meekijken (alleen adviseren), aan = warmtepomp meeplannen via het setpoint."""
 
     _attr_translation_key = "wp_sturing"
     _attr_icon = "mdi:heat-pump"
+    # 2 = meeplannen via setpoint-verschuiving (5.6.0). De oude buffersturing (versie 1)
+    # wordt na de update niet automatisch weer aangezet: eerst meekijken.
+    VERSIE = 2
 
     def __init__(self, coordinator) -> None:
         super().__init__(coordinator, "wp_sturing")
@@ -62,12 +65,16 @@ class WarmtepompSwitch(BatterijPlannerEntity, SwitchEntity, RestoreEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         vorig = await self.async_get_last_state()
-        if vorig is not None and vorig.state == "on":
+        if vorig is not None and vorig.state == "on" and vorig.attributes.get("versie") == self.VERSIE:
             self.coordinator.wp_actief = True
 
     @property
     def is_on(self) -> bool:
         return self.coordinator.wp_actief
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"versie": self.VERSIE}
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         self.coordinator.wp_actief = True
