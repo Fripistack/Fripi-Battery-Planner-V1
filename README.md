@@ -2,7 +2,7 @@
 
 # Batterij Planner voor Home Assistant
 
-**Versie: 5.5.1** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
+**Versie: 5.5.2** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
 
 [![Openen in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Fripistack&repository=Fripi-Battery-Planner-V1&category=integration)
 [![Integratie toevoegen](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=batterij_planner)
@@ -337,6 +337,9 @@ logger:
 ```
 
 ## Versiegeschiedenis
+
+### 5.5.2
+- Minder schrijfacties naar de omvormer: de starttijd van een TOU-slot dat al loopt blijft staan, in plaats van elk kwartier opnieuw naar het huidige kwartier te worden gezet. Dat scheelt ongeveer 80% van de schrijfacties. De TOU-instellingen van Solis staan in niet-vluchtig geheugen, dus zo slijt dat minder. Het gedrag van de accu verandert niet.
 
 ### 5.5.1
 - Dashboard: de plangrafiek en de prijsgrafiek tonen nu 48 uur met *nu* in het midden: de afgelopen 24 uur (gemeten prijs en werkelijke SOC uit de geschiedenis) en de komende 24 uur (plan). Nieuwe lijn *Actual SOC* naast *Planned SOC*.

@@ -63,6 +63,12 @@ class PlanFout(Exception):
     """Plan kan niet berekend worden (ontbrekende gegevens)."""
 
 
+def _is_tijd(waarde: str) -> bool:
+    """True voor een tijd als 'HH:MM:SS' (state van een time-entiteit)."""
+    delen = waarde.split(":")
+    return len(delen) == 3 and all(len(d) == 2 and d.isdigit() for d in delen)
+
+
 def _float(state: State | None) -> float | None:
     if state is None or state.state in ONGELDIG:
         return None
@@ -462,22 +468,24 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         nul = "00:00:00"
         wis_laden = [("time", c.get(CONF_LAAD_START), nul), ("time", c.get(CONF_LAAD_EIND), nul)]
         wis_ontladen = [("time", c.get(CONF_ONTLAAD_START), nul), ("time", c.get(CONF_ONTLAAD_EIND), nul)]
+        laad_start = self._lopende_start(c.get(CONF_LAAD_START), c.get(CONF_LAAD_EIND), start)
+        ontlaad_start = self._lopende_start(c.get(CONF_ONTLAAD_START), c.get(CONF_ONTLAAD_EIND), start)
         if modus == "laden":
             lijst = wis_ontladen + [
                 ("number", c.get(CONF_LAAD_STROOM), laad_a),
-                ("time", c.get(CONF_LAAD_START), start),
+                ("time", c.get(CONF_LAAD_START), laad_start),
                 ("time", c.get(CONF_LAAD_EIND), eind),
             ]
         elif modus == "vasthouden":
             lijst = wis_ontladen + [
                 ("number", c.get(CONF_LAAD_STROOM), float(c.get(CONF_VASTHOUDEN_STROOM) or 0)),
-                ("time", c.get(CONF_LAAD_START), start),
+                ("time", c.get(CONF_LAAD_START), laad_start),
                 ("time", c.get(CONF_LAAD_EIND), eind),
             ]
         elif modus == "ontladen":
             lijst = wis_laden + [
                 ("number", c.get(CONF_ONTLAAD_STROOM), ontlaad_a),
-                ("time", c.get(CONF_ONTLAAD_START), start),
+                ("time", c.get(CONF_ONTLAAD_START), ontlaad_start),
                 ("time", c.get(CONF_ONTLAAD_EIND), eind),
             ]
         else:
@@ -487,6 +495,28 @@ class BatterijPlannerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if modus != "zelfverbruik" and werkmodus and tou and tou != NIET_WIJZIGEN:
             lijst.insert(0, ("select", werkmodus, tou))
         return [item for item in lijst if item[1]]
+
+    def _lopende_start(self, start_e: str | None, eind_e: str | None, nieuw: str) -> str:
+        """Starttijd van een slot dat nu al loopt laten staan.
+
+        Zonder dit zou de starttijd elk kwartier opnieuw naar het huidige kwartier
+        geschreven worden zolang een blok duurt. De TOU-instellingen van Solis staan
+        in niet-vluchtig geheugen, dus onnodige schrijfacties vermijden we. Een slot
+        dat nu al loopt (start <= nu <= einde) werkt precies hetzelfde met de oude
+        starttijd.
+        """
+        if not start_e or not eind_e:
+            return nieuw
+        st_start = self.hass.states.get(start_e)
+        st_eind = self.hass.states.get(eind_e)
+        if st_start is None or st_eind is None:
+            return nieuw
+        oud_start, oud_eind = st_start.state, st_eind.state
+        if not (_is_tijd(oud_start) and _is_tijd(oud_eind)):
+            return nieuw
+        if oud_start < oud_eind and oud_start <= nieuw <= oud_eind:
+            return oud_start
+        return nieuw
 
     async def _stuur(self, res: dict[str, Any]) -> None:
         acties: list[str] = []
