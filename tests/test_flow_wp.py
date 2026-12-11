@@ -9,16 +9,21 @@ async def main():
     o = cf.BatterijPlannerOptionsFlow(); o.hass = hass; o.config_entry = entry
     print("menu:", (await o.async_step_init())["menu"])
     r = await o.async_step_warmtepomp(); sch = r["schema"]
-    standaard = sch({"apparaten": {}, "regeling": {}, "thermostaat": {}})
+    standaard = sch({"apparaten": {}, "plannen": {}, "thermostaat": {}})
     print("defaults thermostaat:", standaard["thermostaat"])
-    print("defaults regeling:", standaard["regeling"])
-    standaard["apparaten"] = {"wp_setpoint_entity": "climate.wp", "wp_thermostaat_entity": "climate.t6"}
-    standaard["regeling"]["wp_min_temp"] = 60
-    print("fout:", (await o.async_step_warmtepomp(standaard))["errors"])
-    standaard["regeling"]["wp_min_temp"] = 20
+    print("defaults plannen:", standaard["plannen"])
+    assert standaard["plannen"]["wp_voorverwarm_k"] == 2.0 and standaard["plannen"]["wp_uitstel_k"] == 5.0
+    assert standaard["plannen"]["wp_max_uitstel_min"] == 90.0 and standaard["plannen"]["wp_comfortband"] == 1.0
+    standaard["apparaten"] = {"wp_setpoint_entity": "number.wp_50", "wp_bediening_entity": "switch.bediening",
+                              "wp_thermostaat_entity": "climate.t6"}
     standaard["thermostaat"]["wp_t6_min_temp"] = 23
-    print("fout t6:", (await o.async_step_warmtepomp(standaard))["errors"])
+    fout = (await o.async_step_warmtepomp(standaard))["errors"]
+    print("fout t6:", fout)
+    assert fout == {"base": "t6_bereik"}
     standaard["thermostaat"]["wp_t6_min_temp"] = 17
     r = await o.async_step_warmtepomp(standaard)
-    print("opgeslagen:", {k: v for k, v in r["data"].items() if k.startswith("wp_")})
+    data = r["data"]
+    print("opgeslagen:", {k: v for k, v in data.items() if k.startswith("wp_")})
+    assert data["wp_bediening_entity"] == "switch.bediening" and data["wp_terugval_entity"] is None
+    print("ALLES OK")
 asyncio.run(main())

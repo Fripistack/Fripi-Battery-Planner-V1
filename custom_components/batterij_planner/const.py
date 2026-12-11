@@ -36,22 +36,29 @@ CONF_WP_BUFFER = "wp_buffer_temp_entity"
 CONF_WP_BUITEN = "wp_buiten_temp_entity"
 CONF_WP_THERMOSTAAT = "wp_thermostaat_entity"
 CONF_WP_PV = "wp_pv_vermogen_entity"
-CONF_WP_MIN_MINUTEN = "wp_min_minuten"
+CONF_WP_MIN_MINUTEN = "wp_min_minuten"  # minimale tijd tussen schrijfacties (T6)
+# warmtepomp meeplannen (sinds 5.6.0)
+CONF_WP_BEDIENING = "wp_bediening_entity"  # switch "Bediening toestaan"
+CONF_WP_TERUGVAL = "wp_terugval_entity"  # number "58 Terugval setpoint" (ESPHome v0.12)
+CONF_WP_MIN_TUSSEN = "wp_min_tussen_min"
+CONF_WP_MAX_SCHRIJF = "wp_max_schrijf_per_dag"
 # voorspelling warmtepompverbruik (sinds 5.5.0)
 CONF_WEER = "weer_entity"
 CONF_WP_VERMOGEN = "wp_vermogen_entity"
 CONF_WP_WARMTE = "wp_warmte_entity"
 WP_ENTITY_KEYS = [
     CONF_WEER, CONF_WP_VERMOGEN, CONF_WP_WARMTE,
-    CONF_WP_SETPOINT, CONF_WP_BUFFER, CONF_WP_BUITEN, CONF_WP_THERMOSTAAT, CONF_WP_PV,
+    CONF_WP_SETPOINT, CONF_WP_BEDIENING, CONF_WP_TERUGVAL,
+    CONF_WP_BUFFER, CONF_WP_BUITEN, CONF_WP_THERMOSTAAT, CONF_WP_PV,
 ]
-# instellingen met prefix wp_ -> velden van warmtepomp.WpInstellingen
-WP_INSTELLING_KEYS = [
-    "wp_basis_temp", "wp_verhoging", "wp_verlaging", "wp_min_temp", "wp_max_temp",
-    "wp_goedkoop_aandeel", "wp_duur_aandeel", "wp_stooklijn", "wp_pv_overschot_w",
-    "wp_pv_min_soc", "wp_niet_verlagen_bij_vraag", CONF_WP_MIN_MINUTEN,
-    "wp_t6_verhoging", "wp_t6_verlaging", "wp_t6_min_temp", "wp_t6_max_temp",
+# instellingen met prefix wp_ -> velden van wp_plan.PlanInstellingen
+WP_PLAN_KEYS = [
+    "wp_voorverwarm_k", "wp_uitstel_k", "wp_max_uitstel_min", "wp_voorverwarm_uren",
+    "wp_vorstgrens", "wp_comfortband", "wp_min_voordeel", "wp_max_blokken_per_dag",
+    "wp_pv_overschot_w", "wp_pv_min_soc",
 ]
+WP_GRENZEN_KEYS = [CONF_WP_MIN_TUSSEN, CONF_WP_MAX_SCHRIJF]
+WP_T6_KEYS = ["wp_t6_verhoging", "wp_t6_verlaging", "wp_t6_min_temp", "wp_t6_max_temp", CONF_WP_MIN_MINUTEN]
 
 NIET_WIJZIGEN = "__niet_wijzigen__"
 GEEN_MELDING = "__geen__"
@@ -82,14 +89,14 @@ SUGGESTIES = {
     CONF_ONTLAAD_STROOM: "number.pv_omvormer_time_charging_discharge_current",
     CONF_WERKMODUS: "select.pv_omvormer_work_mode",
     CONF_WP_PV: "sensor.pv_omvormer_total_pv_power",
-    # warmtepomp-package (packages/warmtepomp.yaml) en Resideo T6
-    CONF_WP_SETPOINT: "number.warmtepomp_temperatuur",
-    CONF_WP_BUFFER: "sensor.wp_buffer_temperatuur",
-    CONF_WP_BUITEN: "sensor.warmtepomp_03_ambient_temperature",
-    # warmtepomp via ESPHome (wp-tuyapoort, apparaatnaam "Warmtepomp") en Met.no
+    # warmtepomp via ESPHome (wp-tuyapoort, ruimte "Technische ruimte"), CT-klem en Met.no
+    CONF_WP_SETPOINT: "number.technische_ruimte_warmtepomp_50_setpoint_heating",
+    CONF_WP_BEDIENING: "switch.technische_ruimte_warmtepomp_bediening_toestaan",
+    CONF_WP_TERUGVAL: "number.technische_ruimte_warmtepomp_58_terugval_setpoint",
+    CONF_WP_BUITEN: "sensor.technische_ruimte_warmtepomp_03_ambient_temperature",
     CONF_WEER: "weather.forecast_home",
-    CONF_WP_VERMOGEN: "sensor.warmtepomp_44_power_input",
-    CONF_WP_WARMTE: "sensor.warmtepomp_43_heat_output",
+    CONF_WP_VERMOGEN: "sensor.meterkast_kwh_meter_wp_vermogen",
+    CONF_WP_WARMTE: "sensor.technische_ruimte_warmtepomp_43_heat_output",
     CONF_WP_THERMOSTAAT: "climate.thermostaat_t6_thermostat",
 }
 
@@ -116,17 +123,19 @@ STANDAARD_INSTELLINGEN: dict[str, float | str] = {
     CONF_VASTHOUDEN_STROOM: 0.0,
     CONF_WERKMODUS_TOU: NIET_WIJZIGEN,
     CONF_NOTIFY: GEEN_MELDING,
-    "wp_basis_temp": 25.0,
-    "wp_verhoging": 3.0,
-    "wp_verlaging": 3.0,
-    "wp_min_temp": 25.0,
-    "wp_max_temp": 35.0,
-    "wp_goedkoop_aandeel": 25.0,
-    "wp_duur_aandeel": 25.0,
-    "wp_stooklijn": 0.0,
+    # warmtepomp meeplannen (sinds 5.6.0)
+    "wp_voorverwarm_k": 2.0,
+    "wp_uitstel_k": 5.0,
+    "wp_max_uitstel_min": 90.0,
+    "wp_voorverwarm_uren": 3.0,
+    "wp_vorstgrens": 2.0,
+    "wp_comfortband": 1.0,
+    "wp_min_voordeel": 0.02,
+    "wp_max_blokken_per_dag": 2.0,
     "wp_pv_overschot_w": 1500.0,
     "wp_pv_min_soc": 90.0,
-    "wp_niet_verlagen_bij_vraag": True,
+    CONF_WP_MIN_TUSSEN: 45.0,
+    CONF_WP_MAX_SCHRIJF: 12.0,
     CONF_WP_MIN_MINUTEN: 30.0,
     "wp_t6_verhoging": 0.5,
     "wp_t6_verlaging": 0.5,

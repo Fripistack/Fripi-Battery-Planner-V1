@@ -107,27 +107,33 @@ views:
             icon: mdi:heat-pump
           - type: tile
             entity: sensor.batterij_planner_heat_pump_target_temperature
-            name: Buffer target
+            name: Setpoint 50 (planner)
             grid_options: {columns: 6}
           - type: tile
             entity: switch.batterij_planner_control_heat_pump
-            name: Control heat pump
+            name: Plan heat pump
             grid_options: {columns: 6}
           - type: markdown
             content: |
               {% set e = 'sensor.batterij_planner_heat_pump_target_temperature' %}
               {% set a = states[e].attributes if states[e] is defined else {} %}
-              {% set stand = {'boost': '🔥 Raised', 'normaal': '➖ Normal', 'verlaagd': '❄️ Lowered'} %}
-              **{{ stand.get(a.get('stand'), '–') }}** – {{ a.get('reden', 'not configured') }}
+              {% set stand = {'voorverwarmen': '🔥 Pre-heating', 'normaal': '➖ Normal', 'uitstellen': '⏸️ Postponed'} %}
+              **{{ stand.get(a.get('stand'), '–') }}**{% if a.get('meekijken') %} (look-only){% endif %} – {{ a.get('reden', 'not configured') }}{% if a.get('wacht') %} · {{ a.get('wacht') }}{% endif %}
 
               | | |
               |:--|--:|
+              | Your base | {{ a.get('basis', '–') }} °C |
               | Setpoint now | {{ a.get('huidig_setpoint', '–') }} °C |
-              | Buffer temperature | {{ a.get('buffer_temp', '–') }} °C |
+              | Room / thermostat | {{ a.get('kamer_temp', '–') }} / {{ a.get('kamer_doel', '–') }} °C |
               | Outdoor temperature | {{ a.get('buiten_temp', '–') }} °C |
               | Solar surplus | {{ a.get('zon_overschot_w', '–') }} W |
-              | Thermostat calls for heat | {{ 'yes' if a.get('warmtevraag') else 'no' }} |
+              | Writes today | {{ a.get('schrijfacties_vandaag', 0) }} |
               | Last change | {{ a.get('laatste_actie') or '–' }} |
+              {% set bl = a.get('blokken') or [] %}
+              {% if bl %}
+
+              **Planned:** {% for b in bl %}pre-heat {{ as_timestamp(b.voor_start) | timestamp_custom('%H:%M') }}–{{ as_timestamp(b.voor_eind) | timestamp_custom('%H:%M') }}, postpone {{ as_timestamp(b.uit_start) | timestamp_custom('%a %H:%M') }}–{{ as_timestamp(b.uit_eind) | timestamp_custom('%H:%M') }} (€ {{ '%.2f' | format(b.voordeel) }}){% if not loop.last %}; {% endif %}{% endfor %}
+              {% endif %}
           - type: tile
             entity: sensor.batterij_planner_thermostat_target_temperature
             name: Room thermostat target
@@ -140,7 +146,7 @@ views:
             content: |
               {% set e = 'sensor.batterij_planner_thermostat_target_temperature' %}
               {% set a = states[e].attributes if states[e] is defined else {} %}
-              {% set stand = {'boost': '🔥 Pre-heating', 'normaal': '➖ Normal', 'verlaagd': '❄️ Lowered'} %}
+              {% set stand = {'voorverwarmen': '🔥 Pre-heating', 'normaal': '➖ Normal', 'uitstellen': '❄️ Lowered'} %}
               **{{ stand.get(a.get('stand'), '–') }}**{% if a.get('wacht') %} – {{ a.get('wacht') }}{% endif %}
 
               | | |

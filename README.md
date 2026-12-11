@@ -2,7 +2,7 @@
 
 # Batterij Planner voor Home Assistant
 
-**Versie: 5.5.2** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
+**Versie: 5.6.0** · [Versiegeschiedenis](#versiegeschiedenis) · [Releases](https://github.com/Fripistack/Fripi-Battery-Planner-V1/releases)
 
 [![Openen in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Fripistack&repository=Fripi-Battery-Planner-V1&category=integration)
 [![Integratie toevoegen](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=batterij_planner)
@@ -180,8 +180,8 @@ Sinds 5.1.0 hebben de entiteiten Engelse namen. Entity-ID's van een bestaande in
 | Energy needed from battery | `sensor.batterij_planner_energy_needed_from_battery` | kWh die het huis tot het eind van de horizon uit de accu nodig heeft (zelflerend); attributen: SOC daarvoor, gepland netladen, geleerde marge |
 | Use mode | `select.batterij_planner_use_mode` | *Lowest cost* of *Buy cheap, keep for self-use* |
 | Control inverter | `switch.batterij_planner_sturing_actief` / `switch.batterij_planner_control_inverter` | omvormer wel/niet aansturen |
-| Heat pump target temperature | `sensor.batterij_planner_heat_pump_target_temperature` | gewenste streeftemperatuur buffervat + waarom |
-| Control heat pump | `switch.batterij_planner_control_heat_pump` | buffervat wel/niet aansturen |
+| Heat pump setpoint (planner) | `sensor.batterij_planner_heat_pump_target_temperature` | gewenst setpoint 50 + stand, reden, geplande blokken en schrijflog (entity-id blijft gelijk) |
+| Plan heat pump | `switch.batterij_planner_control_heat_pump` | uit = meekijken, aan = warmtepomp meeplannen (entity-id blijft gelijk) |
 | Thermostat target temperature | `sensor.batterij_planner_thermostat_target_temperature` | gewenst setpoint kamerthermostaat; attributen: jouw setpoint (`basis`), stand, kamertemperatuur |
 | Control thermostat | `switch.batterij_planner_control_thermostat` | kamerthermostaat wel/niet verschuiven |
 | Recalculate plan | `button.batterij_planner_plan_herberekenen` / `button.batterij_planner_recalculate_plan` | direct opnieuw rekenen |
@@ -208,40 +208,75 @@ Twee dingen moet je één keer zelf testen:
 - **Vasthouden:** controleer op een zonnig uur dat de accu met een laadslot op 0 A echt stilstaat.
 - **Laden uit het net:** dat werkt alleen als *Allow grid charging* aan staat op de omvormer.
 
-## Warmtepomp
+## Warmtepomp meeplannen (sinds 5.6.0)
 
-Optioneel stuurt de integratie ook de **streeftemperatuur van het buffervat** van de warmtepomp (Tuya / Tuya Local), op basis van dezelfde Frank-prijzen. K (kelvin) is een temperatuurverschil: +3 K betekent 3 °C hoger dan normaal.
+Optioneel plant de integratie de warmtepomp samen met de accu. De planner verschuift daarvoor alleen het **setpoint van de warmtepomp** (ESPHome *50 Setpoint heating*, de basis van de stooklijn), steeds ten opzichte van de waarde die jij zelf hebt ingesteld. +1 K op het setpoint betekent ongeveer 1 K warmer water, bij elke buitentemperatuur. De warmtepomp blijft zelf zijn stooklijn rekenen; de planner rekent geen eigen stooklijn meer.
 
-| situatie | streeftemperatuur (standaard) |
+| stand | wanneer | setpoint (standaard) |
+|---|---|---|
+| normaal | anders | jouw basis, bijv. **25 °C** |
+| voorverwarmen | goedkoopste kwartieren binnen 3 uur vóór een uitstelblok, of zonne-overschot ≥ 1500 W met thuisaccu ≥ 90 % | basis + 2 K → **27 °C** |
+| uitstellen | duurste blok van hooguit 90 minuten, alleen als het na COP-verlies ≥ € 0,02 per kWh oplevert | basis − 5 K → **20 °C** (de warmtepomp start dan niet) |
+
+**Comfort en veiligheid gaan altijd voor het plan:**
+
+- de kamertemperatuur (van de T6) blijft binnen ±1 °C van het T6-setpoint: voorverwarmen stopt bij +1, uitstellen stopt bij −1;
+- nooit uitstellen onder 2 °C buiten, nooit langer dan 90 minuten, hooguit 2 blokken per dag met minstens 4 uur ertussen;
+- een afgebroken blok komt niet terug tot het geplande eind;
+- minstens 45 minuten tussen twee verschuivingen en hooguit 12 schrijfacties per dag. Terug naar de basis mag altijd.
+
+**Samen met de accu.** Met meeplannen aan krijgt de accuplanner het verschoven warmtepompverbruik (0 tijdens uitstellen, meer tijdens voorverwarmen, inclusief 2,5 % COP-verlies per K) en plant hij laden en ontladen daaromheen.
+
+**Handmatig.** Zet je setpoint 50 zelf anders (op het display of in HA), dan wordt dat de nieuwe basis en wacht de planner tot de stand wisselt. Zet je **Plan heat pump** uit, dan schrijft de planner eerst je basis terug.
+
+### Veilig schrijven
+
+De ESPHome-schakelaar *Bediening toestaan* blijft normaal uit. Bij elke verschuiving:
+
+1. **Controle:** het huidige setpoint moet leesbaar zijn en tussen 15 en 45 °C liggen, het doel ook.
+2. **Openen:** *Bediening toestaan* aan, 2 seconden wachten.
+3. **Schrijven:** precies één `number.set_value` op setpoint 50.
+4. **Teruglezen:** de planner wacht tot ESPHome de nieuwe waarde van de warmtepomp terugleest (tot 24 s). Klopt het niet, dan nog één poging. Mislukt dat ook, dan zet hij **Plan heat pump** uit en stuurt een melding (als *Notification* is ingesteld).
+5. **Sluiten:** *Bediening toestaan* altijd weer uit, ook bij een fout (`finally`).
+6. **Waakhond:** staat *Bediening toestaan* langer dan 2 minuten aan zonder dat de planner schrijft, of staat hij aan na een herstart, dan zet de planner hem uit.
+
+Basis, geschreven waarde, stand, blokken en schrijfteller worden bewaard, zodat een herstart van Home Assistant tijdens een verschuiving de verschoven waarde niet tot nieuwe basis maakt.
+
+**ESPHome v0.12** (`wp-tuyapoort.yaml`) voegt twee vangnetten op het apparaat zelf toe: *Bediening toestaan* gaat na 60 s vanzelf uit, en als Home Assistant 10 minuten weg is zet de ESP setpoint 50 terug naar *58 Terugval setpoint*. De planner houdt dat getal gelijk aan je basis.
+
+### Instellen
+
+1. Flash ESPHome v0.12 (aanbevolen) en controleer dat *Bediening toestaan* uit staat.
+2. Configureren → **Heat pump** → *Devices*:
+
+| veld | entity bij Frits |
 |---|---|
-| kwartier hoort bij de goedkoopste 25 % van de komende 24 uur | normaal + 3 K → **28 °C** |
-| zonne-overschot ≥ 1500 W én thuisaccu ≥ 90 % | normaal + 3 K → **28 °C** |
-| kwartier hoort bij de duurste 25 % | normaal − 3 K, maar nooit onder het minimum → met normaal 25 °C blijft het **25 °C** |
-| anders | normaal: **25 °C** (optioneel met stooklijn) |
+| Heat pump setpoint | `number.technische_ruimte_warmtepomp_50_setpoint_heating` |
+| Allow control switch | `switch.technische_ruimte_warmtepomp_bediening_toestaan` |
+| Fallback setpoint | `number.technische_ruimte_warmtepomp_58_terugval_setpoint` |
+| Room thermostat | `climate.thermostaat_t6_thermostat` |
+| Outdoor temperature | `sensor.technische_ruimte_warmtepomp_03_ambient_temperature` |
+| Heat pump power input | `sensor.meterkast_kwh_meter_wp_vermogen` |
 
-Altijd binnen min/max (25–35 °C) en hooguit één wijziging per 30 minuten (beschermt tegen pendelen). Stem *Normal setpoint* af op de temperatuur waarop je warmtepomp nu staat.
+3. Laat **Plan heat pump** 2 tot 3 dagen uit (meekijken). De sensor **Heat pump setpoint (planner)** toont wat de planner zou doen: `stand`, `reden`, `basis`, `blokken` (gepland voorverwarmen en uitstellen), `plan` (wisselmomenten), `voordeel_plan`, `log`.
+4. Ziet het er goed uit, zet dan **Plan heat pump** aan. Wil je eerst alleen voorverwarmen, zet dan *Maximum postponed blocks per day* op 0 (alleen voorverwarmen bij zonne-overschot).
 
-**Instellen:** Configureren → **Heat pump**. Kies de entiteit voor de buffervat-streeftemperatuur (climate, water_heater of number) en optioneel de buffertemperatuur, buitentemperatuur, de thermostaat (bijv. Resideo T6) en het zonvermogen. De sensor **Heat pump target temperature** laat zien wat de planner zou doen en waarom. Pas met de schakelaar **Control heat pump** wordt er echt geschreven. Zet je die uit, dan gaat de streeftemperatuur terug naar normaal.
-
-> **Let op, weersafhankelijke regeling:** staat *Weather compensation* aan in de warmtepomp, dan rekent de pomp zelf zijn doeltemperatuur uit en negeert hij de streeftemperatuur van het buffervat. Gebruik dan de kamerthermostaat-sturing hieronder (of laat de buffervat-entiteit leeg).
+> Na de update naar 5.6.0 staat **Plan heat pump** altijd eerst uit, ook als de oude *Control heat pump* aan stond. De oude buffersturing (eigen basis 25 °C, eigen stooklijn, grenzen 25–35 °C) is verwijderd: die rekende de stooklijn dubbel.
 
 ### Kamerthermostaat (sinds 5.3.0, optioneel)
 
-Het huis is een veel grotere warmtebuffer dan 100 L. Daarom kan de planner ook het setpoint van de kamerthermostaat (Resideo T6) een klein beetje verschuiven, met dezelfde regels voor goedkoop, duur en zonne-overschot als hierboven:
+De planner kan in plaats daarvan ook het setpoint van de kamerthermostaat (Resideo T6) een klein beetje verschuiven, met dezelfde standen:
 
-| situatie | setpoint (standaard) |
+| stand | setpoint (standaard) |
 |---|---|
-| goedkoop of zonne-overschot | jouw setpoint + 0,5 K (voorverwarmen), nooit boven 22 °C |
-| duur | jouw setpoint − 0,5 K, nooit onder 17 °C (ook bij warmtevraag) |
-| anders | jouw setpoint |
+| voorverwarmen | jouw setpoint + 0,5 K, nooit boven 22 °C |
+| uitstellen | jouw setpoint − 0,5 K, nooit onder 17 °C |
+| normaal | jouw setpoint |
 
-- De verschuiving is altijd ten opzichte van het setpoint dat jij of het thermostaatprogramma heeft ingesteld. Zet jij het setpoint zelf anders terwijl de planner het verschoven heeft, dan wordt jouw waarde de nieuwe basis en wacht de planner tot de prijsstand verandert.
+- Staat **Plan heat pump** aan, dan blijft de T6 op zijn eigen setpoint: één hefboom tegelijk.
+- De verschuiving is altijd ten opzichte van het setpoint dat jij of het thermostaatprogramma heeft ingesteld. Zet jij het zelf anders, dan wordt dat de nieuwe basis.
 - Een setpoint boven het maximum of onder het minimum (bijv. nachtverlaging naar 15 °C) laat de planner staan.
-- Hooguit één wijziging per *Minimum time between changes* (standaard 30 min).
-- Zet je **Control thermostat** uit, dan zet de planner jouw setpoint terug.
-- Dit werkt ook met weersafhankelijke regeling aan: de T6 schakelt de circulatiepomp, de warmtepomp volgt vanzelf.
-
-**Instellen:** Configureren → **Heat pump**: kies bij *Room thermostat* de T6 (`climate.thermostaat_t6_thermostat`) en stel in de groep *Room thermostat* de stappen en grenzen in. Een buffervat-entiteit is niet nodig. De sensor **Thermostat target temperature** laat zien wat de planner zou doen; pas met de schakelaar **Control thermostat** wordt er geschreven. De entiteiten uit het package `warmtepomp.yaml` (`sensor.wp_buffer_temperatuur`, `sensor.wp_buiten_temperatuur`, `number.warmtepomp_temperatuur`) worden automatisch voorgesteld.
+- Hooguit één wijziging per 30 minuten. Zet je **Control thermostat** uit, dan zet de planner jouw setpoint terug.
 
 ## Warmtepompverbruik voorspellen (sinds 5.5.0)
 
@@ -270,29 +305,15 @@ Waarden uit de Tuya-integratie worden niet gebruikt.
 | veld | voorbeeld (ESPHome *wp-tuyapoort*, apparaat *Warmtepomp*) |
 |---|---|
 | Weather forecast | `weather.forecast_home` (Met.no) of Buienradar |
-| Heat pump power input | `sensor.warmtepomp_44_power_input` (W), of de CT-klem van de warmtepompgroep |
-| Heat pump heat output | `sensor.warmtepomp_43_heat_output` (kW, optioneel, voor COP en warmtevraag) |
-| Outdoor temperature | `sensor.warmtepomp_03_ambient_temperature` (leeg = temperatuur van de weer-entiteit) |
+| Heat pump power input | `sensor.meterkast_kwh_meter_wp_vermogen` (CT-klem) of `sensor.technische_ruimte_warmtepomp_44_power_input` (W) |
+| Heat pump heat output | `sensor.technische_ruimte_warmtepomp_43_heat_output` (kW, optioneel, voor COP en warmtevraag) |
+| Outdoor temperature | `sensor.technische_ruimte_warmtepomp_03_ambient_temperature` (leeg = temperatuur van de weer-entiteit) |
 
 Zodra je de vermogenssensor voor het eerst instelt, begint het huisprofiel opnieuw met leren (de eerste metingen tellen zwaar, dus binnen een dag is het weer bruikbaar). Het warmtepompmodel heeft ongeveer 3 uur per temperatuurvak nodig; na een paar dagen met wisselend weer is het bruikbaar.
 
 **Nieuwe sensor *Heat pump expected energy*:** verwacht warmtepompverbruik (kWh) tot het eind van de bekende prijzen. Attributen: per dag, de gebruikte bron, de voorspelde temperaturen, het geleerde verbruik per temperatuur, de COP per temperatuur, de extra kWh per graad kouder en de huidige ontlaadreserve.
 
 > **Tip rendement:** 95 % laden × 95 % ontladen = 90 % rondrit. Voor Solis met Dyness is 92 % × 92 % (ongeveer 85 %) realistischer. Aanpassen via Configureren → Settings → Battery.
-
-### Volgende stap: de warmtepomp meeplannen (gepland voor 5.6.0)
-
-De warmtepomp gaat dan samen met de accu gepland worden: in goedkope of zonnige uren iets voorverwarmen, in dure uren iets uitstellen, binnen een comfortband. De rekenlogica (`warmte.py`) heeft geen Home Assistant en geen entity-namen, zodat dezelfde module ook naar de Deye-integratie en naar andere warmtepompen kan. Bij het instellen koppel je alleen rollen aan entities: aan/uit, weersafhankelijke regeling aan/uit, setpoint, delta of stooklijn, vermogen, warmte en buitentemperatuur.
-
-**Veiligheid: *Bediening toestaan* staat alleen aan als er echt geschakeld wordt.** De ESPHome-schakelaar *Bediening toestaan* blijft normaal uit. Zo gaat de planner te werk:
-
-1. **Controleberekening:** elk kwartier vergelijkt de planner de gewenste stand met de werkelijke stand van de warmtepomp (teruggelezen uit ESPHome). Alleen als ze verschillen, én de minimale looptijd/stilstand en het maximum aantal schakelacties per dag dat toelaten, én de gewenste waarde binnen de ingestelde grenzen valt, gaat hij verder.
-2. **Openen:** *Bediening toestaan* aan, korte wachttijd, dan precies één schrijfactie (bijv. stooklijn of setpoint).
-3. **Terugcontrole:** de planner leest de nieuwe waarde terug. Klopt die niet, dan nog één poging; mislukt dat ook, dan zet hij de sturing uit en stuurt een melding.
-4. **Sluiten:** *Bediening toestaan* direct weer uit, ook als er iets misging (in een `finally`).
-5. **Waakhond:** staat *Bediening toestaan* langer dan 2 minuten aan zonder schrijfactie van de planner, dan zet de planner hem uit. Na een herstart van Home Assistant zet de planner hem altijd eerst uit (ESPHome start zelf ook al met *uit*).
-
-Elke schrijfactie komt in `laatste_schrijfacties` en in het logboek, zodat je kunt nalezen wat er wanneer gebeurde.
 
 ## Saldering
 
@@ -337,6 +358,14 @@ logger:
 ```
 
 ## Versiegeschiedenis
+
+### 5.6.0
+- Nieuw: de warmtepomp wordt meegepland via setpoint 50: voorverwarmen in goedkope uren vóór een duur blok (+2 K), uitstellen in het duurste blok (−5 K, max 90 min), binnen een comfortband van ±1 °C rond het T6-setpoint, nooit onder 2 °C buiten. De accuplanner rekent met het verschoven warmtepompverbruik. Schakelaar heet nu **Plan heat pump**, sensor **Heat pump setpoint (planner)**.
+- Veilig schrijven: *Bediening toestaan* alleen aan tijdens het schrijven, teruglezen met één herhaling, altijd weer uit (`finally`), waakhond van 2 minuten, hooguit 12 schrijfacties per dag en minstens 45 minuten ertussen. Na een mislukte terugcontrole gaat meeplannen uit met een melding.
+- Handmatige wijzigingen van setpoint 50 worden herkend en worden de nieuwe basis. Basis, stand en schrijfteller (en de T6-basis) worden bewaard over herstarts.
+- Verwijderd: de oude buffersturing (`warmtepomp.py`) met eigen basis, stooklijn en grenzen; die rekende de stooklijn dubbel. Na de update staat meeplannen eerst uit (meekijken).
+- Nieuwe velden onder Configureren → Heat pump: *Allow control switch*, *Fallback setpoint* (ESPHome v0.12) en de groep *Planning*. Voorgestelde entiteiten gebruiken nu de ESPHome-namen `technische_ruimte_warmtepomp_*` en de CT-klem.
+- Rekenlogica in `wp_plan.py` en `wp_schrijver.py`, zonder Home Assistant en entity-namen, zodat ze ook in de Deye-planner passen.
 
 ### 5.5.2
 - Minder schrijfacties naar de omvormer: de starttijd van een TOU-slot dat al loopt blijft staan, in plaats van elk kwartier opnieuw naar het huidige kwartier te worden gezet. Dat scheelt ongeveer 80% van de schrijfacties. De TOU-instellingen van Solis staan in niet-vluchtig geheugen, dus zo slijt dat minder. Het gedrag van de accu verandert niet.

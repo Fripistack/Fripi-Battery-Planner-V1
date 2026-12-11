@@ -31,7 +31,11 @@ from .const import (
     CONF_VERBRUIK,
     CONF_WERKMODUS,
     CONF_WERKMODUS_TOU,
+    CONF_WP_BEDIENING,
     CONF_WP_BUFFER,
+    CONF_WP_MAX_SCHRIJF,
+    CONF_WP_MIN_TUSSEN,
+    CONF_WP_TERUGVAL,
     CONF_WP_BUITEN,
     CONF_WEER,
     CONF_WP_VERMOGEN,
@@ -61,6 +65,8 @@ DOMEIN_PER_KEY = {
     CONF_ONTLAAD_EIND: "time", CONF_LAAD_STROOM: "number", CONF_ONTLAAD_STROOM: "number",
     CONF_WERKMODUS: "select",
     CONF_WP_SETPOINT: ["number", "climate", "water_heater"],
+    CONF_WP_BEDIENING: "switch",
+    CONF_WP_TERUGVAL: "number",
     CONF_WP_BUFFER: "sensor",
     CONF_WP_BUITEN: "sensor",
     CONF_WP_THERMOSTAAT: "climate",
@@ -215,20 +221,20 @@ def _instellingen_schema(hass: HomeAssistant, huidig: dict[str, Any]) -> vol.Sch
 
 def _wp_schema(hass: HomeAssistant, huidig: dict[str, Any]) -> vol.Schema:
     w = {**STANDAARD_INSTELLINGEN, **{k: v for k, v in huidig.items() if v is not None}}
-    regeling = vol.Schema(
+    plannen = vol.Schema(
         {
-            vol.Required("wp_basis_temp", default=w["wp_basis_temp"]): _num(15, 70, 0.5, "°C"),
-            vol.Required("wp_verhoging", default=w["wp_verhoging"]): _num(0, 20, 0.5, "K"),
-            vol.Required("wp_verlaging", default=w["wp_verlaging"]): _num(0, 20, 0.5, "K"),
-            vol.Required("wp_min_temp", default=w["wp_min_temp"]): _num(10, 70, 0.5, "°C"),
-            vol.Required("wp_max_temp", default=w["wp_max_temp"]): _num(15, 75, 0.5, "°C"),
-            vol.Required("wp_goedkoop_aandeel", default=w["wp_goedkoop_aandeel"]): _num(0, 50, 5, "%"),
-            vol.Required("wp_duur_aandeel", default=w["wp_duur_aandeel"]): _num(0, 50, 5, "%"),
-            vol.Required("wp_stooklijn", default=w["wp_stooklijn"]): _num(0, 3, 0.1, "K/°C"),
+            vol.Required("wp_voorverwarm_k", default=w["wp_voorverwarm_k"]): _num(0, 5, 0.5, "K"),
+            vol.Required("wp_uitstel_k", default=w["wp_uitstel_k"]): _num(0, 10, 0.5, "K"),
+            vol.Required("wp_max_uitstel_min", default=w["wp_max_uitstel_min"]): _num(15, 180, 15, "min"),
+            vol.Required("wp_voorverwarm_uren", default=w["wp_voorverwarm_uren"]): _num(0.5, 6, 0.5, "h"),
+            vol.Required("wp_comfortband", default=w["wp_comfortband"]): _num(0.5, 3, 0.5, "K"),
+            vol.Required("wp_vorstgrens", default=w["wp_vorstgrens"]): _num(-10, 10, 0.5, "°C"),
+            vol.Required("wp_min_voordeel", default=w["wp_min_voordeel"]): _num(0, 0.2, 0.005, "€/kWh"),
+            vol.Required("wp_max_blokken_per_dag", default=w["wp_max_blokken_per_dag"]): _num(0, 4, 1),
             vol.Required("wp_pv_overschot_w", default=w["wp_pv_overschot_w"]): _num(0, 10000, 100, "W"),
             vol.Required("wp_pv_min_soc", default=w["wp_pv_min_soc"]): _num(0, 100, 1, "%"),
-            vol.Required("wp_niet_verlagen_bij_vraag", default=w["wp_niet_verlagen_bij_vraag"]): selector.BooleanSelector(),
-            vol.Required(CONF_WP_MIN_MINUTEN, default=w[CONF_WP_MIN_MINUTEN]): _num(0, 240, 5, "min"),
+            vol.Required(CONF_WP_MIN_TUSSEN, default=w[CONF_WP_MIN_TUSSEN]): _num(15, 240, 5, "min"),
+            vol.Required(CONF_WP_MAX_SCHRIJF, default=w[CONF_WP_MAX_SCHRIJF]): _num(2, 48, 1),
         }
     )
     thermostaat = vol.Schema(
@@ -237,13 +243,14 @@ def _wp_schema(hass: HomeAssistant, huidig: dict[str, Any]) -> vol.Schema:
             vol.Required("wp_t6_verlaging", default=w["wp_t6_verlaging"]): _num(0, 3, 0.5, "K"),
             vol.Required("wp_t6_min_temp", default=w["wp_t6_min_temp"]): _num(10, 25, 0.5, "°C"),
             vol.Required("wp_t6_max_temp", default=w["wp_t6_max_temp"]): _num(15, 28, 0.5, "°C"),
+            vol.Required(CONF_WP_MIN_MINUTEN, default=w[CONF_WP_MIN_MINUTEN]): _num(0, 240, 5, "min"),
         }
     )
     return vol.Schema(
         {
             vol.Required("apparaten"): section(_entity_schema(hass, WP_ENTITY_KEYS, huidig), {"collapsed": False}),
-            vol.Required("regeling"): section(regeling, {"collapsed": False}),
-            vol.Required("thermostaat"): section(thermostaat, {"collapsed": False}),
+            vol.Required("plannen"): section(plannen, {"collapsed": False}),
+            vol.Required("thermostaat"): section(thermostaat, {"collapsed": True}),
         }
     )
 
@@ -307,18 +314,16 @@ class BatterijPlannerOptionsFlow(OptionsFlow):
         fouten: dict[str, str] = {}
         if user_input is not None:
             apparaten = user_input.get("apparaten", {}) or {}
-            regeling = user_input.get("regeling", {}) or {}
+            plannen = user_input.get("plannen", {}) or {}
             thermostaat = user_input.get("thermostaat", {}) or {}
-            if regeling.get("wp_min_temp", 0) >= regeling.get("wp_max_temp", 100):
-                fouten["base"] = "wp_bereik"
-            elif thermostaat.get("wp_t6_min_temp", 0) >= thermostaat.get("wp_t6_max_temp", 100):
+            if thermostaat.get("wp_t6_min_temp", 0) >= thermostaat.get("wp_t6_max_temp", 100):
                 fouten["base"] = "t6_bereik"
             else:
                 return self.async_create_entry(
                     data={
                         **self.config_entry.options,
                         **_met_lege_optionele(WP_ENTITY_KEYS, apparaten),
-                        **regeling,
+                        **plannen,
                         **thermostaat,
                     }
                 )
